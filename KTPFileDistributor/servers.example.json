@@ -6,6 +6,7 @@
     "username": "dod",
     "password": "your-password-here",
     "remoteBasePath": "/home/dod/server/dod",
+    "hostKeySha256": "SHA256:paste-from-the-warning-in-the-journal",
     "excludePatterns": ["configs/servernamedefault.cfg", "configs/servername.cfg"],
     "enabled": true
   },

@@ -24,6 +24,16 @@ files on 24 live instances, not just one.
   *pushes* those `.new` files, not something that consumes them itself.
 - Run the `ktp-code-review` agent before staging any nontrivial change to
   `SftpDistributorService.cs`, `FileWatcherWorker.cs`, or `ChangeDebouncer.cs`.
+- **Batches are serialized and decide upload-or-delete at batch start from the
+  local file**, not from the event type. Don't reintroduce a second concurrent
+  batch path: an older batch's replayed delete landing after a newer upload is
+  exactly what that prevents.
+- **Every host is sent the batch's snapshot, never the live source**, and
+  uploads go to `<path>.ktpdist-tmp` and are renamed over the target. Don't go
+  back to `UploadFile(stream, remotePath, true)` on the live path: that
+  truncates the target first, so a dropped transfer leaves a broken file.
+- Changes still in the debounce window at stop are named in the journal and
+  the shutdown embed, but are not sent.
 - After distributing anything fleet-wide through this service, verify with
   md5 across all 24 instances and check `find /tmp -maxdepth 1 -name
   'core.*' -mtime -1` on affected hosts — a game-tree `core.*` search always

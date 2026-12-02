@@ -71,7 +71,11 @@ sudo ./install.sh
     "MaxConcurrentUploads": 5,
     "UploadRetryCount": 3,
     "RetryDelayMs": 2000,
-    "ConnectionTimeoutSeconds": 30
+    "ConnectionTimeoutSeconds": 30,
+    "WatcherBufferSize": 65536,
+    "EnumerateNewDirectories": true,
+    "SnapshotDirectory": "",
+    "RequireHostKeys": false
   },
   "Discord": {
     "Enabled": true,
@@ -84,6 +88,15 @@ sudo ./install.sh
   }
 }
 ```
+
+The four settings after `ConnectionTimeoutSeconds` can be left out; the values shown are the defaults.
+
+| Setting | What it does |
+|---------|--------------|
+| `WatcherBufferSize` | Watcher event buffer in bytes. The framework default (8 KB) overflows on a large copy-in, and dropped events are never recovered. A watcher error now posts a Discord alert saying changes around that time may not have been sent. |
+| `EnumerateNewDirectories` | When a directory is created in, moved into, or renamed inside the watch tree, queue the matching files already in it. inotify reports only the directory, so with this off a moved-in directory distributes nothing. A renamed directory's **old** path is not deleted remotely; those copies stay on every host. |
+| `SnapshotDirectory` | Where each batch's private copy of its files goes (empty = system temp, which is private under the unit's `PrivateTmp`). A setting inside the watch tree is refused and falls back to temp. |
+| `RequireHostKeys` | Refuse any target without `hostKeySha256`. Off by default; each unpinned target logs the fingerprint it was offered, once per process. |
 
 `WatchPatterns` is the global gate: a file whose extension isn't listed is dropped before
 it reaches the debouncer. An empty list — the compiled-in default — or the literal `"*.*"`
@@ -122,8 +135,8 @@ here rather than reaching for `*.*`.
 
 Create a `servers.json` file in the application directory — `/opt/ktp-file-distributor/servers.json`
 for the standard install, otherwise alongside the binary. If it's missing the service does **not**
-fail: it logs a warning, writes an example file to that path, and starts with **no** distribution
-targets, which otherwise reads as a healthy startup.
+fail: it logs a warning and starts with **no** distribution targets, which otherwise reads as a
+healthy startup. It writes nothing; copy `servers.example.json` to start one.
 
 ```json
 [
@@ -162,6 +175,7 @@ targets, which otherwise reads as a healthy startup.
 | `privateKeyPassphrase` | No | Passphrase for encrypted private keys |
 | `remoteBasePath` | Yes | Base path on server where files are uploaded |
 | `enabled` | No | Whether to include this server (default: true) |
+| `hostKeySha256` | No | The target's SSH host key fingerprint as `ssh-keygen -lf` prints it (`SHA256:...`). A mismatch refuses the connection and is not retried. Left empty, any key is accepted and the offered fingerprint is logged at Warning, so the first fill is a copy from the journal. |
 | `includePatterns` | No | Only paths matching one of these are sent to this server (default: empty, meaning everything) |
 | `excludePatterns` | No | Paths matching any of these are never uploaded to, **or deleted from**, this server. An exclude beats an include. (default: empty) |
 
@@ -313,8 +327,9 @@ tail -f /opt/ktp-file-distributor/logs/distributor-*.log
 1. Place files in the watch directory (configured value: `/home/dod/distribute`; the compiled-in default, used only if `appsettings.json` omits the key, is `/srv/ktp/sync`)
 2. The service detects changes and waits for the debounce period (default: 5 seconds)
 3. Multiple changes to the same file are deduplicated (only the latest version is uploaded)
-4. After the quiet period, all changed files are uploaded to all enabled servers in parallel
-5. A Discord notification is sent with the distribution results
+4. After the quiet period the batch starts. Only one batch runs at a time. Each file is copied once to a private snapshot and hashed, and every server gets that copy. Whether a path is uploaded or deleted is decided now, from whether the file exists, not from the event that queued it. A file whose size or mtime moves during the snapshot is left for a later batch (its own write events bring it back).
+5. Each upload is written as `<path>.ktpdist-tmp` beside the target and renamed over it, so a reader never sees a partial file and a failed transfer leaves the old copy, not a truncated one. The old file's mode is copied to the new one.
+6. A Discord notification is sent with the distribution results. Each file is labelled `UPLOADED` or `DELETED`, and a batch that deletes anything has its own title and colour.
 
 ### Automatic Features
 
@@ -323,7 +338,8 @@ tail -f /opt/ktp-file-distributor/logs/distributor-*.log
 - **File deletion sync**: When files are deleted in the watch directory, they're also deleted on remote servers. Delete failures are handled exactly like upload failures (since 1.1.4): the file is recorded, the rest of the batch still applies, the batch is retried, and on exhaustion the server is marked failed with the offending paths named. The Discord embed is the signal — before 1.1.4 it reported success for a server still holding the file, which is why this line used to say the opposite.
 - **Rename handling**: Renaming a watched file uploads it under the new name and deletes the old remote copy. Renaming to a non-watched extension deletes the remote copy without re-uploading. Both are destructive remote side effects — a rename in the watch directory removes the old file from every server whose `includePatterns`/`excludePatterns` accept that path.
 - **Remote directory creation**: Remote directories are automatically created as needed during upload
-- **Startup/shutdown notifications**: Discord notifications are sent when the service starts and stops
+- **Startup/shutdown notifications**: Discord notifications are sent when the service starts and stops. A stop with changes still inside the debounce window names them, at Warning in the journal and in the shutdown embed: they were not sent, and nothing will send them until they are touched again.
+- **Unreachable hosts**: a target connects before it takes one of the `MaxConcurrentUploads` slots, so a host that is down spends its timeouts without blocking the healthy ones. Because batches run one at a time, a down host still makes each batch last until its retries run out.
 
 ### Directory Structure
 

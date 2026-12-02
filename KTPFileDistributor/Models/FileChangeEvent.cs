@@ -1,6 +1,16 @@
 namespace KTPFileDistributor.Models;
 
 /// <summary>
+/// What a batch actually does with a path, decided from the local file at batch start
+/// rather than from the watcher event that queued it.
+/// </summary>
+public enum FileOperation
+{
+    Upload,
+    Delete
+}
+
+/// <summary>
 /// Represents a file change that needs to be distributed
 /// </summary>
 public class FileChangeEvent
@@ -30,6 +40,18 @@ public class FileChangeEvent
     /// </summary>
     public long FileSize { get; set; }
 
+    public FileOperation Operation { get; set; } = FileOperation.Upload;
+
+    /// <summary>
+    /// Private copy taken at batch start; every target is sent these bytes, never the live source.
+    /// </summary>
+    public string? SnapshotPath { get; set; }
+
+    /// <summary>
+    /// Lower-case hex md5 of the snapshot; null for a delete.
+    /// </summary>
+    public string? Md5 { get; set; }
+
     public override string ToString() =>
-        $"{ChangeType}: {RelativePath} ({FileSize:N0} bytes)";
+        $"{ChangeType}/{Operation}: {RelativePath} ({FileSize:N0} bytes)";
 }

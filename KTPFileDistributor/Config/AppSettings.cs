@@ -48,6 +48,31 @@ public class AppSettings
     /// Whether to watch subdirectories
     /// </summary>
     public bool IncludeSubdirectories { get; set; } = true;
+
+    /// <summary>
+    /// Watcher event buffer in bytes. The framework default (8 KB) overflows on a large copy-in,
+    /// and the events it drops are never recovered.
+    /// </summary>
+    public int WatcherBufferSize { get; set; } = 64 * 1024;
+
+    /// <summary>
+    /// When a directory is created in, moved into, or renamed inside the watch tree, queue the
+    /// matching files already in it. inotify reports only the directory, so without this a
+    /// moved-in directory distributes nothing.
+    /// </summary>
+    public bool EnumerateNewDirectories { get; set; } = true;
+
+    /// <summary>
+    /// Where each batch's private snapshot is written. Empty uses the system temp directory.
+    /// Must be outside the watch tree, or the snapshot would itself be distributed.
+    /// </summary>
+    public string SnapshotDirectory { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Refuse to connect to a target that has no HostKeySha256 configured. Off by default so a
+    /// servers.json without fingerprints keeps working; each unpinned target logs the key it saw.
+    /// </summary>
+    public bool RequireHostKeys { get; set; }
 }
 
 /// <summary>

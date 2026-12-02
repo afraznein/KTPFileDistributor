@@ -4,6 +4,38 @@ All notable changes to KTP File Distributor will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Uploads no longer truncate the live remote file.** Each file is written to
+  `<path>.ktpdist-tmp` beside the target and renamed over it with the OpenSSH `posix-rename`
+  extension; the temp file is removed on failure, and the old file's mode is copied first. A
+  transfer that died after its retries used to leave a truncated file on that host, and a map
+  load or FastDL fetch during any write could read a partial one.
+- **Batches run one at a time, and upload-or-delete is decided from the local file at batch
+  start.** Two batches used to overlap, so a retried delete from an older batch could land after
+  a newer upload of the same path and leave the host without a file the source has.
+- **Every host gets the same bytes.** Each file is copied once to a private snapshot and hashed
+  at batch start, and that copy is what is sent. A file whose size or mtime moves during the
+  copy is left for a later batch (named in the embed as deferred). Before, each host re-read
+  the live source when its turn came.
+- **Watcher overflow is less likely and no longer silent.** `WatcherBufferSize` defaults to
+  64 KB (the framework default is 8 KB), and a watcher error posts a Discord alert saying
+  changes around that time may not have been sent.
+- **A directory moved into or renamed inside the tree now distributes its files**
+  (`EnumerateNewDirectories`, on by default). inotify reports only the directory. The old path
+  of a renamed directory is still not deleted remotely.
+- **A delete no longer reads as a 0-byte upload in Discord.** Each line says `UPLOADED` or
+  `DELETED`; a batch with a delete gets its own title and colour. A long file list now ends
+  `(+N more file(s))` rather than a bare `...`.
+- **SSH host keys can be pinned.** `hostKeySha256` per target; a mismatch refuses the
+  connection without retrying. Empty accepts any key and logs the offered fingerprint once;
+  `RequireHostKeys` refuses unpinned targets. The live `servers.json` has no pins yet.
+- **A missing `servers.json` no longer writes an example file.** It used to write two enabled
+  fake targets into the install dir, which crash-loops under the unit's read-only `/opt` and,
+  outside the unit, loads as real config on the next start. It now starts with zero targets.
+- **Changes still debouncing at stop are named** at Warning and in the shutdown embed.
+- **An unreachable host no longer holds upload slots.** Targets connect before taking a
+  `MaxConcurrentUploads` slot.
+
 ### Changed
 - **The FastDL target now names what may be published instead of what may not.** Its filter
   becomes `"includePatterns": ["*.bsp", "*.wad", "*.mdl", "*.spr", "*.wav", "*.tga", "*.bmp",

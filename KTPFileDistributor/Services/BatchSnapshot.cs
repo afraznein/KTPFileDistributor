@@ -1,0 +1,121 @@
+using System.Security.Cryptography;
+using KTPFileDistributor.Models;
+using Microsoft.Extensions.Logging;
+
+namespace KTPFileDistributor.Services;
+
+/// <summary>
+/// One batch's view of the watch tree, frozen at batch start: each file is copied once to a
+/// private directory and hashed, and every target is sent that copy. The operation for each
+/// path comes from whether the local file exists now, not from the event that queued it.
+/// </summary>
+public sealed class BatchSnapshot : IDisposable
+{
+    public List<FileChangeEvent> Files { get; } = new();
+    public List<FileChangeEvent> Deferred { get; } = new();
+    public List<(FileChangeEvent File, string Error)> Failures { get; } = new();
+    public string Directory { get; }
+
+    private BatchSnapshot(string directory) => Directory = directory;
+
+    /// <param name="afterCopy">Test seam: runs between the copy and the second stat.</param>
+    public static BatchSnapshot Create(
+        IReadOnlyList<FileChangeEvent> changes,
+        string snapshotRoot,
+        ILogger logger,
+        Action<FileChangeEvent>? afterCopy = null)
+    {
+        var dir = Path.Combine(snapshotRoot, $"batch-{DateTime.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid():N}");
+        var snapshot = new BatchSnapshot(dir);
+        var index = 0;
+
+        foreach (var change in changes)
+        {
+            if (System.IO.Directory.Exists(change.FullPath))
+                continue;
+
+            if (!File.Exists(change.FullPath))
+            {
+                snapshot.Files.Add(With(change, FileOperation.Delete, null, 0, null));
+                continue;
+            }
+
+            try
+            {
+                System.IO.Directory.CreateDirectory(dir);
+                var copy = Path.Combine(dir, (index++).ToString());
+
+                var before = new FileInfo(change.FullPath);
+                var beforeLength = before.Length;
+                var beforeWrite = before.LastWriteTimeUtc;
+
+                File.Copy(change.FullPath, copy, overwrite: true);
+                afterCopy?.Invoke(change);
+
+                var after = new FileInfo(change.FullPath);
+                var copied = new FileInfo(copy);
+                if (!after.Exists || after.Length != beforeLength || after.LastWriteTimeUtc != beforeWrite
+                    || copied.Length != beforeLength)
+                {
+                    // Still being written. The writer's later events re-queue it.
+                    File.Delete(copy);
+                    logger.LogWarning("{File} changed while being snapshotted; deferred to a later batch",
+                        change.RelativePath);
+                    snapshot.Deferred.Add(change);
+                    continue;
+                }
+
+                snapshot.Files.Add(With(change, FileOperation.Upload, copy, beforeLength, Md5Hex(copy)));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogError(ex, "Could not snapshot {File}; it was not sent", change.RelativePath);
+                snapshot.Failures.Add((change, ex.Message));
+            }
+        }
+
+        return snapshot;
+    }
+
+    public static string Md5Hex(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return Convert.ToHexString(MD5.HashData(stream)).ToLowerInvariant();
+    }
+
+    private static FileChangeEvent With(FileChangeEvent e, FileOperation op, string? snapshotPath, long size, string? md5) => new()
+    {
+        FullPath = e.FullPath,
+        RelativePath = e.RelativePath,
+        ChangeType = e.ChangeType,
+        DetectedAt = e.DetectedAt,
+        FileSize = size,
+        Operation = op,
+        SnapshotPath = snapshotPath,
+        Md5 = md5
+    };
+
+    public void Dispose()
+    {
+        try
+        {
+            if (System.IO.Directory.Exists(Directory))
+                System.IO.Directory.Delete(Directory, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Leaves a temp directory behind; never worth failing a batch over.
+        }
+    }
+
+    /// <summary>
+    /// True when <paramref name="candidate"/> is <paramref name="root"/> or below it.
+    /// </summary>
+    public static bool IsUnder(string candidate, string root)
+    {
+        var c = Path.GetFullPath(candidate).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var r = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return c.Equals(r, comparison) || c.StartsWith(r + Path.DirectorySeparatorChar, comparison);
+    }
+}

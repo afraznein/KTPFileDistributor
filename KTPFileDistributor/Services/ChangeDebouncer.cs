@@ -15,7 +15,7 @@ public class ChangeDebouncer : IDisposable
     private readonly ConcurrentDictionary<string, FileChangeEvent> _pendingChanges = new();
     private readonly object _timerLock = new();
     private Timer? _debounceTimer;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public event Func<IReadOnlyList<FileChangeEvent>, Task>? OnBatchReady;
 
@@ -73,7 +73,7 @@ public class ChangeDebouncer : IDisposable
     {
         try
         {
-            if (_pendingChanges.IsEmpty)
+            if (_disposed || _pendingChanges.IsEmpty)
                 return;
 
             // Snapshot and clear pending changes
@@ -102,6 +102,22 @@ public class ChangeDebouncer : IDisposable
         }
     }
 
+
+    /// <summary>
+    /// Stops the timer and returns whatever was still waiting for the quiet period.
+    /// </summary>
+    public IReadOnlyList<FileChangeEvent> StopAndDrain()
+    {
+        Dispose();
+
+        var drained = new List<FileChangeEvent>();
+        foreach (var key in _pendingChanges.Keys.ToList())
+        {
+            if (_pendingChanges.TryRemove(key, out var change))
+                drained.Add(change);
+        }
+        return drained;
+    }
 
     public void Dispose()
     {
