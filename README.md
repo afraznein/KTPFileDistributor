@@ -8,7 +8,7 @@
 - **Debounced Uploads**: Batches rapid file changes to avoid redundant uploads
 - **Parallel Distribution**: Uploads to multiple servers simultaneously with configurable concurrency
 - **SFTP Support**: Secure file transfer with SSH.NET (password or private key authentication)
-- **Discord Notifications**: Reports distribution results via Discord webhook relay
+- **Discord Notifications**: Reports distribution results through the KTP Discord relay (a shared-secret `X-Relay-Auth` header, not a Discord webhook)
 - **Retry Logic**: Automatic retries for failed uploads
 - **Structured Logging**: Serilog-based logging to console and rolling log files
 - **systemd Integration**: Native support for running as a Linux systemd service
@@ -330,8 +330,8 @@ tail -f /opt/ktp-file-distributor/logs/distributor-*.log
 Files in the watch directory are uploaded to the same relative path on each server. For example:
 
 ```
-Watch: /home/dod/distribute/addons/ktpamx/plugins/myplugin.amxx
-Remote: /home/dod/server/dod/addons/ktpamx/plugins/myplugin.amxx
+Watch: /home/dod/distribute/maps/dod_example.bsp
+Remote: /home/dod/server/dod/maps/dod_example.bsp
 ```
 
 See [CHANGELOG.md](CHANGELOG.md) for version history.
