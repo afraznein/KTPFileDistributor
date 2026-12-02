@@ -19,9 +19,6 @@ files on 24 live instances, not just one.
   either — a stop mid-batch can drop an in-flight retry silently
   (`ChangeDebouncer` clears `_pendingChanges` before invoking `OnBatchReady`,
   so nothing re-queues it); prefer letting a batch finish first.
-- Deploys to the AMX/plugin fleet still go through the standard `.new`
-  staging + 03:00 ET nightly swap — this service is one of the things that
-  *pushes* those `.new` files, not something that consumes them itself.
 - Run the `ktp-code-review` agent before staging any nontrivial change to
   `SftpDistributorService.cs`, `FileWatcherWorker.cs`, or `ChangeDebouncer.cs`.
 - After distributing anything fleet-wide through this service, verify with
@@ -148,8 +145,17 @@ the copies in README/CLAUDE.md are placeholder templates.
 2. Version bump: bump the version string, add a `CHANGELOG.md` section,
    update the version line in `README.md`.
 3. Binary-only update (preserves config) — upload `publish/KTPFileDistributor`
-   to `/tmp/` on the data server, then:
+   to `/tmp/` on the data server, then back up first (the only rollback copy)
+   and stop/copy/start:
    ```bash
+   # Back up what is about to be replaced, outside the install dir (cp -a keeps the 600 modes)
+   TS=$(date +%Y%m%d-%H%M%S)
+   sudo mkdir -p /root/deploy-backups
+   for f in KTPFileDistributor servers.json appsettings.json; do
+     sudo cp -a /opt/ktp-file-distributor/$f /root/deploy-backups/ktp-file-distributor-$f.bak-$TS
+     sudo md5sum /opt/ktp-file-distributor/$f /root/deploy-backups/ktp-file-distributor-$f.bak-$TS   # the pair must match
+   done
+
    sudo systemctl stop ktp-file-distributor
    sudo cp /tmp/KTPFileDistributor /opt/ktp-file-distributor/
    sudo chmod +x /opt/ktp-file-distributor/KTPFileDistributor

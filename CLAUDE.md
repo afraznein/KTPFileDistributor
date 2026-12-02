@@ -42,12 +42,21 @@ Files are deployed to `/opt/ktp-file-distributor/` on the data server (<DATA_SER
 1. Upload `publish/KTPFileDistributor` to `/tmp/` on data server via SFTP
 2. SSH into data server and run:
 ```bash
+# Back up what is about to be replaced, outside the install dir (cp -a keeps the 600 modes)
+TS=$(date +%Y%m%d-%H%M%S)
+sudo mkdir -p /root/deploy-backups
+for f in KTPFileDistributor servers.json appsettings.json; do
+  sudo cp -a /opt/ktp-file-distributor/$f /root/deploy-backups/ktp-file-distributor-$f.bak-$TS
+  sudo md5sum /opt/ktp-file-distributor/$f /root/deploy-backups/ktp-file-distributor-$f.bak-$TS   # the pair must match
+done
+
 sudo systemctl stop ktp-file-distributor
 sudo cp /tmp/KTPFileDistributor /opt/ktp-file-distributor/
 sudo chmod +x /opt/ktp-file-distributor/KTPFileDistributor
 sudo systemctl start ktp-file-distributor
 sudo systemctl status ktp-file-distributor
 ```
+The backup is the only rollback copy: nothing else keeps the outgoing binary. Record its md5 as the rollback pin.
 
 ### Fresh Install
 1. Upload entire `publish/` folder contents to `/tmp/ktp-file-distributor/` on data server
@@ -158,7 +167,7 @@ sudo journalctl -u ktp-file-distributor -f
 ```
 
 ## How It Works
-1. Place files in watch directory (e.g., `/home/dod/distribute/addons/ktpamx/plugins/MyPlugin.amxx`)
+1. Place files in watch directory (e.g., `/home/dod/distribute/maps/dod_example.bsp`)
 2. Service detects changes, waits 5 seconds for debounce
 3. Uploads to ALL enabled servers in parallel
 4. Sends Discord notification with results

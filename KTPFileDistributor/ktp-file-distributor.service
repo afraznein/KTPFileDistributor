@@ -20,7 +20,8 @@ ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=true
 ReadWritePaths=/opt/ktp-file-distributor/logs
-ReadWritePaths=/home/dod/distribute
+# The service only reads the tree it distributes.
+ReadOnlyPaths=/home/dod/distribute
 
 [Install]
 WantedBy=multi-user.target
