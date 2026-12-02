@@ -21,6 +21,16 @@ files on 24 live instances, not just one.
   so nothing re-queues it); prefer letting a batch finish first.
 - Run the `ktp-code-review` agent before staging any nontrivial change to
   `SftpDistributorService.cs`, `FileWatcherWorker.cs`, or `ChangeDebouncer.cs`.
+- **Batches are serialized and decide upload-or-delete at batch start from the
+  local file**, not from the event type. Don't reintroduce a second concurrent
+  batch path: an older batch's replayed delete landing after a newer upload is
+  exactly what that prevents.
+- **Every host is sent the batch's snapshot, never the live source**, and
+  uploads go to `<path>.ktpdist-tmp` and are renamed over the target. Don't go
+  back to `UploadFile(stream, remotePath, true)` on the live path: that
+  truncates the target first, so a dropped transfer leaves a broken file.
+- Changes still in the debounce window at stop are named in the journal and
+  the shutdown embed, but are not sent.
 - After distributing anything fleet-wide through this service, verify with
   md5 across all 24 instances and check `find /tmp -maxdepth 1 -name
   'core.*' -mtime -1` on affected hosts — a game-tree `core.*` search always
@@ -77,9 +87,11 @@ files on 24 live instances, not just one.
   the destination whether it liked what it got — the FastDL path footgun in this
   README is the standing example of a SUCCESS report while every client 404'd.
   Anything whose correctness matters needs its own verification after the push.
-- **Distribution is change-driven and never reconciles.** A file sitting in the
+- **Distribution is change-driven; it does not rescan.** A file sitting in the
   watch tree that nobody has touched has never been sent, so its presence there
-  is not evidence any server has it. One had sat in the tree for months without
+  is not evidence any server has it. Failed (target, path) pairs are retried
+  from `retry-queue.json`, and `KTPFileDistributor --verify` reports drift
+  read-only, but nothing pushes an untouched file. One had sat in the tree for months without
   ever landing anywhere while the transport was working perfectly the whole time.
 
 ## Scope: content and assets, never game-server binaries

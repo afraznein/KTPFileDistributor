@@ -43,6 +43,13 @@ public class ServerConfig
     public string? PrivateKeyPassphrase { get; set; }
 
     /// <summary>
+    /// Expected SHA256 host key fingerprint, as `ssh-keygen -lf` prints it (the `SHA256:`
+    /// prefix and trailing `=` are optional). A mismatch refuses the connection. Empty accepts
+    /// any key and logs the offered fingerprint, unless AppSettings.RequireHostKeys is on.
+    /// </summary>
+    public string? HostKeySha256 { get; set; }
+
+    /// <summary>
     /// Base remote path where files should be uploaded
     /// e.g., "/home/dod/server" or "/srv/dod"
     /// </summary>

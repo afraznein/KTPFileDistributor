@@ -1,0 +1,154 @@
+using KTPFileDistributor.Config;
+using KTPFileDistributor.Models;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace KTPFileDistributor.Services;
+
+/// <summary>
+/// Applies held deletes when their hold runs out, and retries (target, path) pairs that did
+/// not land. Both go through the distributor's batch gate, so neither overlaps a live batch.
+/// </summary>
+public class DeferredWorkService : BackgroundService
+{
+    private static readonly TimeSpan Tick = TimeSpan.FromSeconds(30);
+
+    private readonly ILogger<DeferredWorkService> _logger;
+    private readonly AppSettings _settings;
+    private readonly SftpDistributorService _distributor;
+    private readonly DiscordNotificationService _discord;
+    private DateTime _nextRetryUtc;
+
+    public DeferredWorkService(
+        ILogger<DeferredWorkService> logger,
+        IOptions<AppSettings> settings,
+        SftpDistributorService distributor,
+        DiscordNotificationService discord)
+    {
+        _logger = logger;
+        _settings = settings.Value;
+        _distributor = distributor;
+        _discord = discord;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var holds = _distributor.Holds.All();
+        if (holds.Count > 0)
+        {
+            _logger.LogWarning("{Count} held delete(s) carried over from before the restart", holds.Count);
+            await _discord.NotifyDeleteHoldAsync(holds.Select(h => (h.Path, h.DueUtc)).ToList(),
+                Array.Empty<string>(), stoppingToken);
+        }
+        if (_distributor.Retries.Count > 0)
+            _logger.LogWarning("{Count} failed (target, path) pair(s) waiting to be retried", _distributor.Retries.Count);
+
+        _nextRetryUtc = DateTime.UtcNow + RetryInterval;
+
+        using var timer = new PeriodicTimer(Tick);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stoppingToken))
+            {
+                try
+                {
+                    await ReleaseDueHoldsAsync(DateTime.UtcNow, stoppingToken);
+                    if (_settings.RetryIntervalMinutes > 0 && DateTime.UtcNow >= _nextRetryUtc)
+                    {
+                        _nextRetryUtc = DateTime.UtcNow + RetryInterval;
+                        await RetryFailedAsync(stoppingToken);
+                    }
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Deferred work pass failed");
+                }
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private TimeSpan RetryInterval => TimeSpan.FromMinutes(Math.Max(1, _settings.RetryIntervalMinutes));
+
+    internal async Task ReleaseDueHoldsAsync(DateTime nowUtc, CancellationToken cancellationToken)
+    {
+        var due = _distributor.Holds.TakeDue(nowUtc);
+        if (due.Count == 0)
+            return;
+
+        var events = due.Select(h => new FileChangeEvent
+        {
+            FullPath = Path.Combine(_settings.WatchDirectory, h.Path),
+            RelativePath = h.Path,
+            ChangeType = WatcherChangeTypes.Deleted,
+            DetectedAt = h.HeldAtUtc
+        }).ToList();
+
+        // A file that came back is not uploaded here; its own events do that.
+        var result = await _distributor.DistributeAsync(events, cancellationToken, new DistributeOptions
+        {
+            Kind = "hold-release",
+            HoldDeletes = false,
+            Include = (_, f) => f.Operation == FileOperation.Delete
+        });
+
+        var cameBack = due.Select(h => h.Path).Except(result.Files.Select(f => f.RelativePath)).ToList();
+        if (cameBack.Count > 0)
+        {
+            _logger.LogWarning("Held delete(s) not applied, the file is back: {Paths}", string.Join(", ", cameBack));
+            await _discord.NotifyDeleteHoldAsync(Array.Empty<(string, DateTime)>(), cameBack, cancellationToken);
+        }
+
+        if (result.Files.Count > 0)
+            await _discord.NotifyDistributionResultAsync(result, cancellationToken);
+    }
+
+    internal async Task RetryFailedAsync(CancellationToken cancellationToken)
+    {
+        var configured = _distributor.Servers.Select(s => s.Name).ToHashSet();
+        var dropped = _distributor.Retries.Drop(e => !configured.Contains(e.Server));
+        if (dropped > 0)
+            _logger.LogWarning("Dropped {Count} retry pair(s) for targets no longer configured", dropped);
+
+        // A pair a later event has overtaken (the local file now calls for the other operation)
+        // is dropped: that event owns the path.
+        var overtaken = _distributor.Retries.Drop(e =>
+            File.Exists(Path.Combine(_settings.WatchDirectory, e.Path)) != (e.Operation == FileOperation.Upload));
+        if (overtaken > 0)
+            _logger.LogInformation("Dropped {Count} retry pair(s) a later change has overtaken", overtaken);
+
+        var pending = _distributor.Retries.All();
+        if (pending.Count == 0)
+            return;
+
+        _logger.LogInformation("Retrying {Count} failed (target, path) pair(s)", pending.Count);
+
+        var events = pending.Select(e => e.Path).Distinct().Select(path => new FileChangeEvent
+        {
+            FullPath = Path.Combine(_settings.WatchDirectory, path),
+            RelativePath = path,
+            // A retried delete must still read as a delete when the file is still gone.
+            ChangeType = pending.Any(e => e.Path == path && e.Operation == FileOperation.Delete)
+                ? WatcherChangeTypes.Deleted
+                : WatcherChangeTypes.Changed
+        }).ToList();
+
+        // Only the pairs that failed, and only while the local file still calls for the same operation.
+        var result = await _distributor.DistributeAsync(events, cancellationToken, new DistributeOptions
+        {
+            Kind = "retry",
+            HoldDeletes = false,
+            Include = (server, f) => _distributor.Retries.Contains(server.Name, f.RelativePath, f.Operation)
+        });
+
+        if (result.Files.Count > 0)
+            await _discord.NotifyDistributionResultAsync(result, cancellationToken);
+    }
+}

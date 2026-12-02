@@ -12,6 +12,12 @@ public class ServerUploadResult
     public bool Skipped { get; set; }
     public string? ErrorMessage { get; set; }
     public TimeSpan Duration { get; set; }
+
+    /// <summary>Paths this server was given in the batch, after its filter.</summary>
+    public List<string> Files { get; set; } = new();
+
+    /// <summary>Paths that did not land on this server; every given path when the whole server failed.</summary>
+    public List<string> FailedFiles { get; set; } = new();
 }
 
 /// <summary>
@@ -27,6 +33,29 @@ public class DistributionResult
     /// Files that were distributed
     /// </summary>
     public List<FileChangeEvent> Files { get; set; } = new();
+
+    /// <summary>
+    /// Files left out of this batch because they changed while being snapshotted. Their
+    /// later writes raise new watcher events, so they go out in a following batch.
+    /// </summary>
+    public List<FileChangeEvent> Deferred { get; set; } = new();
+
+    /// <summary>
+    /// Files that could not be snapshotted at all (read error, disk full), with the reason.
+    /// Nothing re-queues these, so they must be visible.
+    /// </summary>
+    public List<(FileChangeEvent File, string Error)> SnapshotFailures { get; set; } = new();
+
+    public int DeleteCount => Files.Count(f => f.Operation == FileOperation.Delete);
+
+    /// <summary>Deletes taken out of this batch and held, with when each will apply.</summary>
+    public List<(string Path, DateTime DueUtc)> HeldDeletes { get; set; } = new();
+
+    /// <summary>Held deletes cancelled because the file came back.</summary>
+    public List<string> CancelledHolds { get; set; } = new();
+
+    /// <summary>"change", "retry" or "hold-release".</summary>
+    public string Kind { get; set; } = "change";
 
     /// <summary>
     /// Results per server
@@ -69,7 +98,8 @@ public class DistributionResult
     /// bills for the whole batch, not just the files it received -- a separate, pre-existing gap
     /// this doesn't close.
     /// </summary>
-    public long TotalBytesTransferred => Files.Sum(f => f.FileSize) * UploadedCount;
+    public long TotalBytesTransferred =>
+        Files.Where(f => f.Operation == FileOperation.Upload).Sum(f => f.FileSize) * UploadedCount;
 
     public string GetSummary()
     {

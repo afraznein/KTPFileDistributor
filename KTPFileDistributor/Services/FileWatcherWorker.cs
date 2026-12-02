@@ -18,6 +18,7 @@ public class FileWatcherWorker : BackgroundService
     private readonly DiscordNotificationService _discord;
     private readonly ChangeDebouncer _debouncer;
     private FileSystemWatcher? _watcher;
+    private DateTime _lastWatcherAlert = DateTime.MinValue;
 
     public FileWatcherWorker(
         ILogger<FileWatcherWorker> logger,
@@ -111,6 +112,7 @@ public class FileWatcherWorker : BackgroundService
         _watcher = new FileSystemWatcher(_settings.WatchDirectory)
         {
             IncludeSubdirectories = _settings.IncludeSubdirectories,
+            InternalBufferSize = _settings.WatcherBufferSize,
             NotifyFilter = NotifyFilters.LastWrite
                          | NotifyFilters.FileName
                          | NotifyFilters.DirectoryName
@@ -128,9 +130,12 @@ public class FileWatcherWorker : BackgroundService
 
     private void OnFileChanged(object sender, FileSystemEventArgs e)
     {
-        // Skip directories
         if (Directory.Exists(e.FullPath))
+        {
+            if (e.ChangeType == WatcherChangeTypes.Created)
+                QueueDirectoryContents(e.FullPath);
             return;
+        }
 
         // Check if file matches any of our patterns
         if (!MatchesPattern(e.Name ?? ""))
@@ -151,9 +156,14 @@ public class FileWatcherWorker : BackgroundService
 
     private void OnFileRenamed(object sender, RenamedEventArgs e)
     {
-        // Skip directories
+        // A directory renamed inside the tree is not enumerated: renaming to park it would push
+        // a duplicate tree everywhere. Its files stay on every host under the old path.
         if (Directory.Exists(e.FullPath))
+        {
+            _logger.LogWarning("Directory renamed {Old} -> {New}; nothing distributed or deleted for it",
+                GetRelativePath(e.OldFullPath), GetRelativePath(e.FullPath));
             return;
+        }
 
         var newMatches = MatchesPattern(e.Name ?? "");
         var oldMatches = MatchesPattern(e.OldName ?? "");
@@ -194,9 +204,58 @@ public class FileWatcherWorker : BackgroundService
         }
     }
 
+    /// <summary>
+    /// inotify reports a directory moved in from outside the tree as one Created event, with
+    /// nothing for the files inside it.
+    /// </summary>
+    private void QueueDirectoryContents(string directory)
+    {
+        if (!_settings.EnumerateNewDirectories || !_settings.IncludeSubdirectories)
+            return;
+
+        var queued = 0;
+        try
+        {
+            foreach (var path in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+            {
+                var relative = GetRelativePath(path);
+                if (!MatchesPattern(relative))
+                    continue;
+
+                _debouncer.AddChange(new FileChangeEvent
+                {
+                    FullPath = path,
+                    RelativePath = relative,
+                    ChangeType = WatcherChangeTypes.Created,
+                    DetectedAt = DateTime.UtcNow,
+                    FileSize = GetFileSize(path)
+                });
+                queued++;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogError(ex, "Could not enumerate new directory {Dir}; its files were not queued",
+                GetRelativePath(directory));
+        }
+
+        _logger.LogInformation("Directory {Dir} appeared; queued {Count} matching file(s)",
+            GetRelativePath(directory), queued);
+    }
+
     private void OnWatcherError(object sender, ErrorEventArgs e)
     {
-        _logger.LogError(e.GetException(), "File watcher error");
+        var error = e.GetException();
+        _logger.LogError(error, "File watcher error; events in this window may be lost");
+
+        // Nothing rescans the tree, so a dropped event means a file that is never sent.
+        // Throttled: an overflow storm during a big copy-in would otherwise flood the relay.
+        var at = DateTime.UtcNow;
+        if (at - _lastWatcherAlert >= TimeSpan.FromMinutes(5))
+        {
+            _lastWatcherAlert = at;
+            _ = _discord.NotifyWatcherErrorAsync(error?.Message ?? "unknown error", at);
+        }
 
         // Try to restart the watcher
         try
@@ -218,8 +277,15 @@ public class FileWatcherWorker : BackgroundService
         try
         {
             var result = await _distributor.DistributeAsync(changes, cancellationToken);
+            await _discord.NotifyDeleteHoldAsync(result.HeldDeletes, result.CancelledHolds, cancellationToken);
 
-            if (result.AllSuccessful)
+            if (result.Files.Count == 0 && result.SnapshotFailures.Count == 0)
+            {
+                _logger.LogInformation("Nothing to send in this batch ({Deferred} deferred)", result.Deferred.Count);
+                return;
+            }
+
+            if (result.AllSuccessful && result.SnapshotFailures.Count == 0)
             {
                 _logger.LogInformation("Distribution successful: {Summary}", result.GetSummary());
             }
@@ -288,9 +354,15 @@ public class FileWatcherWorker : BackgroundService
         _logger.LogInformation("Stopping file watcher...");
 
         _watcher?.Dispose();
-        _debouncer.Dispose();
+        var unsent = _debouncer.StopAndDrain();
+        if (unsent.Count > 0)
+        {
+            // Nothing enumerates the tree at startup, so these stay unsent until touched again.
+            _logger.LogWarning("Stopping with {Count} change(s) still in the debounce window, NOT sent: {Paths}",
+                unsent.Count, string.Join(", ", unsent.Select(c => c.RelativePath)));
+        }
 
-        await _discord.NotifyShutdownAsync(cancellationToken);
+        await _discord.NotifyShutdownAsync(unsent.Select(c => c.RelativePath).ToList(), cancellationToken);
         await base.StopAsync(cancellationToken);
     }
 }

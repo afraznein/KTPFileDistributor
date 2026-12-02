@@ -34,10 +34,11 @@ public class DiscordNotificationService
         if (!_settings.Enabled)
             return;
 
-        if (result.AllSuccessful && !_settings.NotifyOnSuccess)
+        var clean = result.AllSuccessful && result.SnapshotFailures.Count == 0;
+        if (clean && !_settings.NotifyOnSuccess)
             return;
 
-        if (!result.AllSuccessful && !_settings.NotifyOnFailure)
+        if (!clean && !_settings.NotifyOnFailure)
             return;
 
         try
@@ -85,7 +86,55 @@ public class DiscordNotificationService
     /// <summary>
     /// Send a shutdown notification
     /// </summary>
-    public async Task NotifyShutdownAsync(CancellationToken cancellationToken = default)
+    public async Task NotifyShutdownAsync(
+        IReadOnlyList<string>? unsentPaths = null, CancellationToken cancellationToken = default)
+    {
+        if (!_settings.Enabled)
+            return;
+
+        try
+        {
+            await SendMessageAsync(null, new[] { BuildShutdownEmbed(unsentPaths) }, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to send shutdown notification");
+        }
+    }
+
+    internal static object BuildShutdownEmbed(IReadOnlyList<string>? unsentPaths)
+    {
+        if (unsentPaths is not { Count: > 0 })
+        {
+            return new
+            {
+                title = "KTP File Distributor Shutting Down",
+                color = 15105570, // Orange
+                timestamp = DateTime.UtcNow.ToString("O")
+            };
+        }
+
+        return new
+        {
+            title = "KTP File Distributor Shutting Down",
+            color = 15105570, // Orange
+            fields = new object[]
+            {
+                new
+                {
+                    name = $"NOT sent ({unsentPaths.Count} change(s) still debouncing; touch them to resend)",
+                    value = ListWithOverflow(unsentPaths.Select(p => $"- `{p}`"), "file"),
+                    inline = false
+                }
+            },
+            timestamp = DateTime.UtcNow.ToString("O")
+        };
+    }
+
+    /// <summary>
+    /// Watcher errors drop events and nothing rescans the tree, so this has to reach a person.
+    /// </summary>
+    public async Task NotifyWatcherErrorAsync(string message, DateTime atUtc, CancellationToken cancellationToken = default)
     {
         if (!_settings.Enabled)
             return;
@@ -94,8 +143,13 @@ public class DiscordNotificationService
         {
             var embed = new
             {
-                title = "KTP File Distributor Shutting Down",
-                color = 15105570, // Orange
+                title = "File Distributor: watcher error, changes may have been missed",
+                color = 15548997, // Red
+                description =
+                    $"The file watcher failed and was restarted. Changes made around {atUtc:yyyy-MM-dd HH:mm:ss} UTC "
+                    + "may never have been seen, so those files were not distributed. Touch any file copied in "
+                    + "around then to resend it.",
+                fields = new[] { new { name = "Error", value = Summarize(message), inline = false } },
                 timestamp = DateTime.UtcNow.ToString("O")
             };
 
@@ -103,8 +157,22 @@ public class DiscordNotificationService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to send shutdown notification");
+            _logger.LogError(ex, "Failed to send watcher error notification");
         }
+    }
+
+    // Cuts at a line boundary and says how many lines it dropped; a bare "..." reads as a short list.
+    internal static string ListWithOverflow(IEnumerable<string> lines, string noun, int limit = 1000)
+    {
+        var all = lines.ToList();
+        var text = string.Join("\n", all);
+        if (text.Length <= limit)
+            return text;
+
+        var cut = text[..(limit - 40)].LastIndexOf('\n');
+        if (cut < 0) cut = limit - 40;
+        var shown = text[..cut].Count(c => c == '\n') + 1;
+        return text[..cut] + $"\n... (+{all.Count - shown} more {noun}(s))";
     }
 
     // Full detail stays in journalctl; the embed only needs enough to tell
@@ -121,14 +189,25 @@ public class DiscordNotificationService
 
     internal object BuildResultEmbed(DistributionResult result)
     {
-        var status = result.AllSuccessful ? "SUCCESS" : "PARTIAL FAILURE";
-        var color = result.AllSuccessful ? 5763719 : 15548997; // Green or Red
+        var clean = result.AllSuccessful && result.SnapshotFailures.Count == 0;
+        var status = clean ? "SUCCESS" : "PARTIAL FAILURE";
+        var deletes = result.DeleteCount;
 
-        var fileList = string.Join("\n", result.Files.Select(f =>
-            $"- `{f.RelativePath}` ({FormatBytes(f.FileSize)})"));
+        // A delete removes the file from every host, so it must not read like an upload.
+        var kind = result.Kind == "change" ? "" : $" ({result.Kind})";
+        var title = deletes > 0
+            ? $"File Distribution{kind}: {status} - {deletes} file(s) DELETED fleet-wide"
+            : $"File Distribution{kind}: {status}";
+        var color = !clean ? 15548997 // Red
+            : deletes > 0 ? 10181046  // Purple
+            : 5763719;                // Green
 
-        if (fileList.Length > 1000)
-            fileList = fileList[..997] + "...";
+        var fileList = ListWithOverflow(result.Files.Select(f =>
+            f.Operation == FileOperation.Delete
+                ? $"- DELETED `{f.RelativePath}`"
+                : $"- UPLOADED `{f.RelativePath}` ({FormatBytes(f.FileSize)}{ShortMd5(f.Md5)})"), "file");
+        if (fileList.Length == 0)
+            fileList = "(none)";
 
         var serverStatus = string.Join("\n", result.ServerResults.Select(s =>
             s.Skipped
@@ -149,27 +228,90 @@ public class DiscordNotificationService
                 + $"\n... (+{result.ServerResults.Count - shown} more server(s))";
         }
 
+        var fields = new List<object>
+        {
+            new { name = "Files", value = fileList, inline = false },
+            new
+            {
+                name = "Servers",
+                value = result.SkippedCount > 0
+                    ? $"{result.SuccessCount}/{result.TotalServers} successful ({result.SkippedCount} skipped)"
+                    : $"{result.SuccessCount}/{result.TotalServers} successful",
+                inline = true
+            },
+            new { name = "Duration", value = $"{result.TotalDuration.TotalSeconds:F1}s", inline = true },
+            new { name = "Data Transferred", value = FormatBytes(result.TotalBytesTransferred), inline = true },
+            new { name = "Server Details", value = serverStatus.Length == 0 ? "(none contacted)" : serverStatus, inline = false }
+        };
+
+        var notSent = result.SnapshotFailures.Select(f => $"- `{f.File.RelativePath}`: {Summarize(f.Error)}")
+            .Concat(result.Deferred.Select(f => $"- `{f.RelativePath}` (still changing; deferred)"))
+            .ToList();
+        if (notSent.Count > 0)
+            fields.Add(new { name = "Not sent", value = ListWithOverflow(notSent, "file"), inline = false });
+
         return new
         {
-            title = $"File Distribution: {status}",
+            title,
             color,
-            fields = new object[]
-            {
-                new { name = "Files", value = fileList, inline = false },
-                new
-                {
-                    name = "Servers",
-                    value = result.SkippedCount > 0
-                        ? $"{result.SuccessCount}/{result.TotalServers} successful ({result.SkippedCount} skipped)"
-                        : $"{result.SuccessCount}/{result.TotalServers} successful",
-                    inline = true
-                },
-                new { name = "Duration", value = $"{result.TotalDuration.TotalSeconds:F1}s", inline = true },
-                new { name = "Data Transferred", value = FormatBytes(result.TotalBytesTransferred), inline = true },
-                new { name = "Server Details", value = serverStatus, inline = false }
-            },
+            fields = fields.ToArray(),
             timestamp = DateTime.UtcNow.ToString("O")
         };
+    }
+
+    // Enough to match an embed line to the push ledger and to `md5sum` on a host.
+    internal static string ShortMd5(string? md5) =>
+        string.IsNullOrEmpty(md5) ? "" : $", md5 {md5[..Math.Min(8, md5.Length)]}";
+
+    internal static object BuildDeleteHoldEmbed(
+        IReadOnlyList<(string Path, DateTime DueUtc)> held, IReadOnlyList<string> cancelled)
+    {
+        var fields = new List<object>();
+        if (held.Count > 0)
+            fields.Add(new
+            {
+                name = $"HELD: {held.Count} delete(s) will apply to every server",
+                value = ListWithOverflow(held.Select(h => $"- `{h.Path}` at {h.DueUtc:HH:mm} UTC"), "file"),
+                inline = false
+            });
+        if (cancelled.Count > 0)
+            fields.Add(new
+            {
+                name = $"Cancelled: {cancelled.Count} held delete(s), the file came back",
+                value = ListWithOverflow(cancelled.Select(p => $"- `{p}`"), "file"),
+                inline = false
+            });
+
+        return new
+        {
+            title = held.Count > 0
+                ? "File Distributor: fleet-wide DELETE pending"
+                : "File Distributor: held delete cancelled",
+            description = held.Count > 0
+                ? "These files left the watch tree (a delete or a rename). Put the file back at the same path "
+                  + "before the time shown to cancel; otherwise it is deleted from every server that receives it."
+                : null,
+            color = held.Count > 0 ? 15105570 : 3447003, // Orange or Blue
+            fields = fields.ToArray(),
+            timestamp = DateTime.UtcNow.ToString("O")
+        };
+    }
+
+    public async Task NotifyDeleteHoldAsync(
+        IReadOnlyList<(string Path, DateTime DueUtc)> held, IReadOnlyList<string> cancelled,
+        CancellationToken cancellationToken = default)
+    {
+        if (!_settings.Enabled || (held.Count == 0 && cancelled.Count == 0))
+            return;
+
+        try
+        {
+            await SendMessageAsync(null, new[] { BuildDeleteHoldEmbed(held, cancelled) }, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to send delete-hold notification");
+        }
     }
 
     private async Task SendMessageAsync(string? content, object[]? embeds, CancellationToken cancellationToken)
