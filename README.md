@@ -1,6 +1,6 @@
 # KTP File Distributor
 
-**Version 1.2.2** - A .NET 8 Worker Service that monitors a directory for file changes and automatically distributes them to multiple game servers via SFTP.
+A .NET 8 Worker Service that monitors a directory for file changes and automatically distributes them to multiple game servers via SFTP. Version history is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Features
 
@@ -9,7 +9,8 @@
 - **Parallel Distribution**: Uploads to multiple servers simultaneously with configurable concurrency
 - **SFTP Support**: Secure file transfer with SSH.NET (password or private key authentication)
 - **Discord Notifications**: Reports distribution results through the KTP Discord relay (a shared-secret `X-Relay-Auth` header, not a Discord webhook)
-- **Retry Logic**: Automatic retries for failed uploads
+- **Retry Logic**: Failed uploads retry within the batch, then from `retry-queue.json` until they land
+- **Held Deletes**: Every delete is held `DeleteHoldMinutes` (10 by default) with a Discord warning; restoring the file cancels it
 - **Structured Logging**: Serilog-based logging to console and rolling log files
 - **systemd Integration**: Native support for running as a Linux systemd service
 
@@ -26,6 +27,7 @@ Plugins (`.amxx`) and modules (`.so`) are deliberately not watched: they ship th
 - `.mdl` - Model files
 - `.spr` - Sprites
 - `.wav` - Sound files
+- `.tga` - Skybox and other client textures
 - `.ini` - Addon configs (`discord.ini`, `hltv_recorder.ini`, `plugins.ini`, ...); keep this
   out of any web-served target's `includePatterns` — see the FastDL section below
 
@@ -49,13 +51,18 @@ This creates a `publish` folder with all required files.
 
 ### Deploying to Linux
 
-1. Copy the `publish` folder contents to your Linux server
-2. Run the installation script:
+1. Copy the `publish` folder itself (not just its contents) to your Linux server.
+2. From the directory that **contains** `publish/`, run the installation script. It copies
+   `./publish/*` relative to the working directory, so running it from inside `publish/` fails.
 
 ```bash
-chmod +x install.sh
-sudo ./install.sh
+chmod +x publish/install.sh
+sudo ./publish/install.sh
 ```
+
+The unit runs as `ftpuser`, as on the data server, and `install.sh` refuses to run if that user
+does not exist. Beyond its private `/tmp`, the unit can write only `/opt/ktp-file-distributor/logs` (where the state files
+live by default) and `/var/www/fastdl` (the localhost FastDL target); the watch tree is read-only to it.
 
 ### Configuration
 
@@ -124,20 +131,17 @@ the base one replaces matching indices but leaves the base's extra tail entries 
 deployment only uses a single `appsettings.json`, so it doesn't hit that case today — but don't
 assume "replaces outright" survives adding a second source without checking the resulting list.
 
-**Measured against the fleet's actual distribution history, this list covers 100% of real traffic.**
-Every extension the live service has ever distributed, counted from `distributor-*.log`: `.ini` 9,016 ·
-`.amxx` 60 · `.txt` 14 · `.cfg` 11 — all four already in the list above. The only other things the old
-`"*.*"` catch-all ever picked up are exactly the junk it should never have: a `.bak-rot-*` backup, `sed`'s
-own editor temp files, and a `.staging` file (see the 1.2.1 CHANGELOG entry for counts). `*.amxx.new` —
-the plugin/module `.new` → 03:00 swap pipeline — was also checked and is not a concern: it never passes
-through this service at all, since that pipeline stages over SSH directly, not through the watch
-directory. So narrowing to this list changes nothing about what actually ships.
+When the list was narrowed (1.2.1), it was checked against every extension the live service had
+ever distributed, from `distributor-*.log`. The only things the old `"*.*"` catch-all picked up beyond
+it were junk: a `.bak-rot-*` backup, `sed`'s editor temp files and a `.staging` file (counts in the
+1.2.1 CHANGELOG entry). `.amxx` has since been removed on purpose — plugins ship through
+`stage-wave.py` and the `.new` → 03:00 swap, which stages over SSH and never passes through this
+service.
 
-⚠️ **This list is not exhaustive of the watch tree, only of what has ever needed distributing.** As of
-this writing the watch tree also holds `.tga`, `.jpg` and `.sc` files that match no pattern here — none
-have ever been distributed and narrowing this list doesn't change that. Whether those are meant to ship
-is an operator call this list does not make; if a new asset type needs distributing, add its extension
-here rather than reaching for `*.*`.
+⚠️ **This list is not exhaustive of the watch tree, only of what needs distributing.** The tree can
+hold files that match no pattern here (`.jpg` and `.sc` have been seen), and they are never sent.
+Whether such a type should ship is an operator call; if it should, add its extension here rather than
+reaching for `*.*`.
 
 #### servers.json
 
