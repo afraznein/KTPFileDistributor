@@ -277,6 +277,7 @@ public class FileWatcherWorker : BackgroundService
         try
         {
             var result = await _distributor.DistributeAsync(changes, cancellationToken);
+            await _discord.NotifyDeleteHoldAsync(result.HeldDeletes, result.CancelledHolds, cancellationToken);
 
             if (result.Files.Count == 0 && result.SnapshotFailures.Count == 0)
             {

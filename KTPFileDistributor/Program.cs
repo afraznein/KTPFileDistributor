@@ -16,6 +16,16 @@ try
 
     var builder = Host.CreateApplicationBuilder(args);
 
+    var verify = VerifyCommand.Parse(args);
+    if (verify != null)
+    {
+        // Read-only drift check; runs beside the service and never starts the watcher.
+        var verifySettings = builder.Configuration.GetSection("AppSettings").Get<AppSettings>() ?? new AppSettings();
+        var verifyServers = ServerConfigLoader.Load(Path.Combine(AppContext.BaseDirectory, "servers.json"));
+        using var loggers = new Serilog.Extensions.Logging.SerilogLoggerFactory(Log.Logger);
+        return VerifyCommand.Run(verify, verifySettings, verifyServers, loggers, Console.Out);
+    }
+
     // Configure Serilog from configuration
     builder.Services.AddSerilog((services, lc) => lc
         .ReadFrom.Configuration(builder.Configuration)
@@ -47,6 +57,7 @@ try
     builder.Services.AddSingleton<SftpDistributorService>();
     builder.Services.AddSingleton<DiscordNotificationService>();
     builder.Services.AddHostedService<FileWatcherWorker>();
+    builder.Services.AddHostedService<DeferredWorkService>();
 
     // Add systemd integration on Linux
     builder.Services.AddSystemd();

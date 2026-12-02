@@ -194,9 +194,10 @@ public class DiscordNotificationService
         var deletes = result.DeleteCount;
 
         // A delete removes the file from every host, so it must not read like an upload.
+        var kind = result.Kind == "change" ? "" : $" ({result.Kind})";
         var title = deletes > 0
-            ? $"File Distribution: {status} - {deletes} file(s) DELETED fleet-wide"
-            : $"File Distribution: {status}";
+            ? $"File Distribution{kind}: {status} - {deletes} file(s) DELETED fleet-wide"
+            : $"File Distribution{kind}: {status}";
         var color = !clean ? 15548997 // Red
             : deletes > 0 ? 10181046  // Purple
             : 5763719;                // Green
@@ -204,7 +205,7 @@ public class DiscordNotificationService
         var fileList = ListWithOverflow(result.Files.Select(f =>
             f.Operation == FileOperation.Delete
                 ? $"- DELETED `{f.RelativePath}`"
-                : $"- UPLOADED `{f.RelativePath}` ({FormatBytes(f.FileSize)})"), "file");
+                : $"- UPLOADED `{f.RelativePath}` ({FormatBytes(f.FileSize)}{ShortMd5(f.Md5)})"), "file");
         if (fileList.Length == 0)
             fileList = "(none)";
 
@@ -256,6 +257,61 @@ public class DiscordNotificationService
             fields = fields.ToArray(),
             timestamp = DateTime.UtcNow.ToString("O")
         };
+    }
+
+    // Enough to match an embed line to the push ledger and to `md5sum` on a host.
+    internal static string ShortMd5(string? md5) =>
+        string.IsNullOrEmpty(md5) ? "" : $", md5 {md5[..Math.Min(8, md5.Length)]}";
+
+    internal static object BuildDeleteHoldEmbed(
+        IReadOnlyList<(string Path, DateTime DueUtc)> held, IReadOnlyList<string> cancelled)
+    {
+        var fields = new List<object>();
+        if (held.Count > 0)
+            fields.Add(new
+            {
+                name = $"HELD: {held.Count} delete(s) will apply to every server",
+                value = ListWithOverflow(held.Select(h => $"- `{h.Path}` at {h.DueUtc:HH:mm} UTC"), "file"),
+                inline = false
+            });
+        if (cancelled.Count > 0)
+            fields.Add(new
+            {
+                name = $"Cancelled: {cancelled.Count} held delete(s), the file came back",
+                value = ListWithOverflow(cancelled.Select(p => $"- `{p}`"), "file"),
+                inline = false
+            });
+
+        return new
+        {
+            title = held.Count > 0
+                ? "File Distributor: fleet-wide DELETE pending"
+                : "File Distributor: held delete cancelled",
+            description = held.Count > 0
+                ? "These files left the watch tree (a delete or a rename). Put the file back at the same path "
+                  + "before the time shown to cancel; otherwise it is deleted from every server that receives it."
+                : null,
+            color = held.Count > 0 ? 15105570 : 3447003, // Orange or Blue
+            fields = fields.ToArray(),
+            timestamp = DateTime.UtcNow.ToString("O")
+        };
+    }
+
+    public async Task NotifyDeleteHoldAsync(
+        IReadOnlyList<(string Path, DateTime DueUtc)> held, IReadOnlyList<string> cancelled,
+        CancellationToken cancellationToken = default)
+    {
+        if (!_settings.Enabled || (held.Count == 0 && cancelled.Count == 0))
+            return;
+
+        try
+        {
+            await SendMessageAsync(null, new[] { BuildDeleteHoldEmbed(held, cancelled) }, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to send delete-hold notification");
+        }
     }
 
     private async Task SendMessageAsync(string? content, object[]? embeds, CancellationToken cancellationToken)
