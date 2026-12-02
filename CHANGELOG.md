@@ -5,6 +5,7 @@ All notable changes to KTP File Distributor will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- **The unit file and `install.sh` now match the data server.** The service runs as `ftpuser` (the repo said `dod`, which does not exist there), and the unit grants write access to `/var/www/fastdl`, the localhost FastDL target. `install.sh` refuses to run if the service user is missing and no longer re-owns an existing watch tree.
 - **Uploads no longer truncate the live remote file.** Each file is written to
   `<path>.ktpdist-tmp` beside the target and renamed over it with the OpenSSH `posix-rename`
   extension; the temp file is removed on failure, and the old file's mode is copied first. A

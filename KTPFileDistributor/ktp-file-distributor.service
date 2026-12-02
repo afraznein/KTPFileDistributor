@@ -4,8 +4,8 @@ After=network.target
 
 [Service]
 Type=notify
-User=dod
-Group=dod
+User=ftpuser
+Group=ftpuser
 WorkingDirectory=/opt/ktp-file-distributor
 ExecStart=/opt/ktp-file-distributor/KTPFileDistributor
 Restart=always
@@ -20,6 +20,8 @@ ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=true
 ReadWritePaths=/opt/ktp-file-distributor/logs
+# FastDL is a localhost target, so its docroot is written in place.
+ReadWritePaths=/var/www/fastdl
 # The service only reads the tree it distributes.
 ReadOnlyPaths=/home/dod/distribute
 

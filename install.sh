@@ -4,8 +4,8 @@
 set -e
 
 INSTALL_DIR="/opt/ktp-file-distributor"
-SERVICE_USER="dod"
-SERVICE_GROUP="dod"
+SERVICE_USER="ftpuser"
+SERVICE_GROUP="ftpuser"
 WATCH_DIR="/home/dod/distribute"
 
 echo "=== KTP File Distributor Installation ==="
@@ -13,6 +13,12 @@ echo "=== KTP File Distributor Installation ==="
 # Check if running as root
 if [ "$EUID" -ne 0 ]; then
     echo "Please run as root (sudo)"
+    exit 1
+fi
+
+# The unit runs as this user; systemd refuses to start a unit whose user is missing.
+if ! id "$SERVICE_USER" >/dev/null 2>&1; then
+    echo "Service user $SERVICE_USER does not exist; create it first"
     exit 1
 fi
 
@@ -32,10 +38,13 @@ mkdir -p "$INSTALL_DIR/logs"
 echo "Copying application files..."
 cp -r ./publish/* "$INSTALL_DIR/"
 
-# Create watch directory if it doesn't exist
-echo "Creating watch directory..."
-mkdir -p "$WATCH_DIR"
-chown "$SERVICE_USER:$SERVICE_GROUP" "$WATCH_DIR"
+# Create the watch directory only if it is missing. An existing tree keeps its owner:
+# on the data server it is distributor:distributor, and the service user is in that group.
+if [ ! -d "$WATCH_DIR" ]; then
+    echo "Creating watch directory..."
+    mkdir -p "$WATCH_DIR"
+    chown "$SERVICE_USER:$SERVICE_GROUP" "$WATCH_DIR"
+fi
 
 # Set permissions
 echo "Setting permissions..."
