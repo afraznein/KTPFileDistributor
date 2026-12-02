@@ -71,6 +71,13 @@ All notable changes to KTP File Distributor will be documented in this file.
   2026-09-13. Maps list sky textures (`gfx/env/*.tga`) in their `.res` files as client downloads,
   so without it a new map's skybox never reached the game servers or FastDL. `.jpg` and `.sc`
   stay out: the tree's copies are the stock manual images and event scripts.
+- **The unit mounts the watch tree read-only** (`ReadOnlyPaths=` instead of `ReadWritePaths=`).
+  The service only reads it. Takes effect only when the unit file is reinstalled and
+  `systemctl daemon-reload` runs; a binary-only update leaves the old unit in place.
+- **Docs:** the update procedure now backs up the live binary, `servers.json` and
+  `appsettings.json` to `/root/deploy-backups/` with `cp -a` and md5s before replacing anything;
+  the `.amxx` examples are now a `.bsp`; the skill no longer says this service pushes `.new`
+  plugin files; the README no longer calls the relay a webhook.
 
 ## [1.2.2] - 2026-09-12
 
