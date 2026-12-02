@@ -286,6 +286,9 @@ public class DistributeAsyncFilterTests
                 RetryDelayMs = 0,
                 ConnectionTimeoutSeconds = 2,
                 MaxConcurrentUploads = 1,
+                // These tests are about filtering; a held delete would never reach the server.
+                DeleteHoldMinutes = 0,
+                StateDirectory = Path.Combine(Path.GetTempPath(), "ktpfd-filtertests-" + Guid.NewGuid().ToString("N")),
             }),
             Options.Create(new List<ServerConfig> { server }));
 

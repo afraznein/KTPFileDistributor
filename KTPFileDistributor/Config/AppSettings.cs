@@ -73,6 +73,29 @@ public class AppSettings
     /// servers.json without fingerprints keeps working; each unpinned target logs the key it saw.
     /// </summary>
     public bool RequireHostKeys { get; set; }
+
+    /// <summary>
+    /// Where the push ledger, retry queue and held deletes are kept. Empty means the install
+    /// dir's logs/ folder, which the unit already makes writable. Must be outside the watch tree.
+    /// </summary>
+    public string StateDirectory { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Append one JSON line per batch (paths, operations, md5 of the bytes sent, per-target
+    /// result) to push-ledger.jsonl in StateDirectory.
+    /// </summary>
+    public bool PushLedgerEnabled { get; set; } = true;
+
+    /// <summary>
+    /// How often failed (target, path) pairs are retried. 0 turns the retry queue off.
+    /// </summary>
+    public int RetryIntervalMinutes { get; set; } = 5;
+
+    /// <summary>
+    /// How long a delete (renames included) is held, with a Discord warning, before it is
+    /// applied. The delete is cancelled if the file comes back. 0 applies deletes at once.
+    /// </summary>
+    public int DeleteHoldMinutes { get; set; } = 10;
 }
 
 /// <summary>

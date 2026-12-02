@@ -39,7 +39,20 @@ All notable changes to KTP File Distributor will be documented in this file.
 - **An unreachable host no longer holds upload slots.** Targets connect before taking a
   `MaxConcurrentUploads` slot.
 
+### Added
+- **Push ledger.** One JSON line per batch in `push-ledger.jsonl` (in `StateDirectory`, default
+  the install dir's `logs/`): paths, operation, md5 of the bytes sent, held and cancelled
+  deletes, and each target's result. The embed shows the short md5 of each upload.
+- **Retry queue.** Failed (target, path) pairs are kept in `retry-queue.json` and retried every
+  `RetryIntervalMinutes` (5) until they land, or until a later change overtakes them.
+- **`--verify`.** A read-only drift check of the tree against every target, by md5.
+- **Held deletes.** Deletes, renames included, are held `DeleteHoldMinutes` (10) with a Discord
+  warning naming the paths, and cancelled if the file comes back. Holds survive a restart.
+
 ### Changed (deploy notes)
+- **A delete now reaches the fleet about 10 minutes later than before.** Anything that relies
+  on a delete landing promptly, such as the two-pass un-distribute procedure, must wait out the
+  hold. `DeleteHoldMinutes: 0` restores the old behaviour.
 - Batches no longer overlap, so a host that is down makes every batch, and every batch queued
   behind it, wait about 96 s with the shipped retry settings.
 - Temp-and-rename replaces a remote symlink at the target with a regular file, leaves the new

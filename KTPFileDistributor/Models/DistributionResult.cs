@@ -12,6 +12,12 @@ public class ServerUploadResult
     public bool Skipped { get; set; }
     public string? ErrorMessage { get; set; }
     public TimeSpan Duration { get; set; }
+
+    /// <summary>Paths this server was given in the batch, after its filter.</summary>
+    public List<string> Files { get; set; } = new();
+
+    /// <summary>Paths that did not land on this server; every given path when the whole server failed.</summary>
+    public List<string> FailedFiles { get; set; } = new();
 }
 
 /// <summary>
@@ -41,6 +47,15 @@ public class DistributionResult
     public List<(FileChangeEvent File, string Error)> SnapshotFailures { get; set; } = new();
 
     public int DeleteCount => Files.Count(f => f.Operation == FileOperation.Delete);
+
+    /// <summary>Deletes taken out of this batch and held, with when each will apply.</summary>
+    public List<(string Path, DateTime DueUtc)> HeldDeletes { get; set; } = new();
+
+    /// <summary>Held deletes cancelled because the file came back.</summary>
+    public List<string> CancelledHolds { get; set; } = new();
+
+    /// <summary>"change", "retry" or "hold-release".</summary>
+    public string Kind { get; set; } = "change";
 
     /// <summary>
     /// Results per server

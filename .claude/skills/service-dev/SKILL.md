@@ -87,9 +87,11 @@ files on 24 live instances, not just one.
   the destination whether it liked what it got — the FastDL path footgun in this
   README is the standing example of a SUCCESS report while every client 404'd.
   Anything whose correctness matters needs its own verification after the push.
-- **Distribution is change-driven and never reconciles.** A file sitting in the
+- **Distribution is change-driven; it does not rescan.** A file sitting in the
   watch tree that nobody has touched has never been sent, so its presence there
-  is not evidence any server has it. One had sat in the tree for months without
+  is not evidence any server has it. Failed (target, path) pairs are retried
+  from `retry-queue.json`, and `KTPFileDistributor --verify` reports drift
+  read-only, but nothing pushes an untouched file. One had sat in the tree for months without
   ever landing anywhere while the transport was working perfectly the whole time.
 
 ## Scope: content and assets, never game-server binaries

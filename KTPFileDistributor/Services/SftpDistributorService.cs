@@ -8,6 +8,20 @@ using Renci.SshNet;
 
 namespace KTPFileDistributor.Services;
 
+public sealed class DistributeOptions
+{
+    public static readonly DistributeOptions Change = new();
+
+    /// <summary>Recorded in the ledger and embed: "change", "retry" or "hold-release".</summary>
+    public string Kind { get; init; } = "change";
+
+    /// <summary>Take deletes out of the batch and hold them. Off for retries and hold releases.</summary>
+    public bool HoldDeletes { get; init; } = true;
+
+    /// <summary>Further narrows what each server is given, after its own filter.</summary>
+    public Func<ServerConfig, FileChangeEvent, bool>? Include { get; init; }
+}
+
 /// <summary>
 /// Handles SFTP distribution of files to multiple servers in parallel
 /// </summary>
@@ -29,6 +43,32 @@ public class SftpDistributorService
         _settings = settings.Value;
         _servers = servers.Value.Where(s => s.Enabled).ToList();
         _semaphore = new SemaphoreSlim(_settings.MaxConcurrentUploads);
+
+        StateDirectory = ResolveStateDirectory();
+        Ledger = new PushLedger(Path.Combine(StateDirectory, "push-ledger.jsonl"));
+        Retries = new RetryQueue(Path.Combine(StateDirectory, "retry-queue.json"));
+        Holds = new DeleteHoldStore(Path.Combine(StateDirectory, "delete-holds.json"));
+    }
+
+    public string StateDirectory { get; }
+    public PushLedger Ledger { get; }
+    public RetryQueue Retries { get; }
+    public DeleteHoldStore Holds { get; }
+    public IReadOnlyList<ServerConfig> Servers => _servers;
+
+    private string ResolveStateDirectory()
+    {
+        var fallback = Path.Combine(AppContext.BaseDirectory, "logs");
+        if (string.IsNullOrWhiteSpace(_settings.StateDirectory))
+            return fallback;
+        if (BatchSnapshot.IsUnder(_settings.StateDirectory, _settings.WatchDirectory))
+        {
+            // Anything written under the watch tree is distributed to every host.
+            _logger.LogError("StateDirectory {Dir} is inside the watch tree; using {Fallback}",
+                _settings.StateDirectory, fallback);
+            return fallback;
+        }
+        return _settings.StateDirectory;
     }
 
     internal string SnapshotRoot
@@ -53,54 +93,151 @@ public class SftpDistributorService
     /// </summary>
     public async Task<DistributionResult> DistributeAsync(
         IReadOnlyList<FileChangeEvent> files,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        DistributeOptions? options = null)
     {
+        options ??= DistributeOptions.Change;
         // One batch at a time: overlapping batches let an older batch's replayed delete
         // land after a newer upload of the same path.
         await _batchGate.WaitAsync(cancellationToken);
         try
         {
-            var result = new DistributionResult { StartedAt = DateTime.UtcNow };
+            var result = new DistributionResult { StartedAt = DateTime.UtcNow, Kind = options.Kind };
 
             using var snapshot = BatchSnapshot.Create(files, SnapshotRoot, _logger);
-            result.Files = snapshot.Files;
             result.Deferred = snapshot.Deferred;
             result.SnapshotFailures = snapshot.Failures;
+            result.Files = ApplyDeleteHolds(snapshot.Files, options, result);
 
-            if (snapshot.Files.Count == 0)
+            try
             {
-                result.CompletedAt = DateTime.UtcNow;
-                return result;
+                return await SendAsync(result, options, cancellationToken);
             }
-
-            if (_servers.Count == 0)
+            finally
             {
-                _logger.LogWarning("No enabled servers configured for distribution");
-                result.CompletedAt = DateTime.UtcNow;
-                return result;
+                RecordOutcome(result);
             }
-
-            _logger.LogInformation(
-                "Starting distribution of {FileCount} file(s) ({Deletes} delete(s)) to {ServerCount} server(s)",
-                snapshot.Files.Count, result.DeleteCount, _servers.Count);
-
-            var uploadTasks = _servers.Select(server =>
-                UploadToServerAsync(server, snapshot.Files, cancellationToken));
-
-            var serverResults = await Task.WhenAll(uploadTasks);
-            result.ServerResults = serverResults.ToList();
-            result.CompletedAt = DateTime.UtcNow;
-
-            _logger.LogInformation(
-                "Distribution complete: {Success}/{Total} servers, {Duration:F1}s",
-                result.SuccessCount, result.TotalServers, result.TotalDuration.TotalSeconds);
-
-            return result;
         }
         finally
         {
             _batchGate.Release();
         }
+    }
+
+    private List<FileChangeEvent> ApplyDeleteHolds(
+        List<FileChangeEvent> files, DistributeOptions options, DistributionResult result)
+    {
+        var now = DateTime.UtcNow;
+        var hold = TimeSpan.FromMinutes(_settings.DeleteHoldMinutes);
+        var send = new List<FileChangeEvent>();
+
+        foreach (var file in files)
+        {
+            if (file.Operation == FileOperation.Upload)
+            {
+                if (Holds.Cancel(file.RelativePath))
+                {
+                    _logger.LogWarning("Held delete of {File} cancelled: the file came back", file.RelativePath);
+                    result.CancelledHolds.Add(file.RelativePath);
+                }
+                send.Add(file);
+            }
+            else if (options.HoldDeletes && _settings.DeleteHoldMinutes > 0)
+            {
+                var held = Holds.Add(file.RelativePath, now, hold);
+                _logger.LogWarning("Delete of {File} held until {Due:u}; restore the file to cancel it",
+                    file.RelativePath, held.DueUtc);
+                result.HeldDeletes.Add((held.Path, held.DueUtc));
+            }
+            else
+            {
+                send.Add(file);
+            }
+        }
+
+        return send;
+    }
+
+    private void RecordOutcome(DistributionResult result)
+    {
+        if (result.CompletedAt == default)
+            result.CompletedAt = DateTime.UtcNow;
+
+        var happened = result.Files.Count > 0 || result.HeldDeletes.Count > 0 || result.CancelledHolds.Count > 0
+            || result.SnapshotFailures.Count > 0;
+        if (!happened)
+            return;
+
+        if (_settings.PushLedgerEnabled)
+        {
+            try
+            {
+                Ledger.Append(result);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogError(ex, "Could not append to the push ledger {File}", Ledger.FilePath);
+            }
+        }
+
+        if (_settings.RetryIntervalMinutes > 0)
+        {
+            try
+            {
+                Retries.Record(result, DateTime.UtcNow);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogError(ex, "Could not update the retry queue");
+            }
+        }
+    }
+
+    private async Task<DistributionResult> SendAsync(
+        DistributionResult result, DistributeOptions options, CancellationToken cancellationToken)
+    {
+        var perServer = _servers.ToDictionary(
+            s => s,
+            s => FilesForServer(s, result.Files)
+                .Where(f => options.Include?.Invoke(s, f) ?? true)
+                .ToList());
+
+        // What the embed and ledger report is what some server was actually given.
+        var given = perServer.Values.SelectMany(l => l).Select(f => f.RelativePath).ToHashSet();
+        if (options.Include != null)
+            result.Files = result.Files.Where(f => given.Contains(f.RelativePath)).ToList();
+
+        if (result.Files.Count == 0)
+        {
+            result.CompletedAt = DateTime.UtcNow;
+            return result;
+        }
+
+        if (_servers.Count == 0)
+        {
+            _logger.LogWarning("No enabled servers configured for distribution");
+            result.CompletedAt = DateTime.UtcNow;
+            return result;
+        }
+
+        _logger.LogInformation(
+            "Starting {Kind} distribution of {FileCount} file(s) ({Deletes} delete(s)) to {ServerCount} server(s)",
+            result.Kind, result.Files.Count, result.DeleteCount, _servers.Count);
+
+        // A retry or hold release names its targets; the rest are not part of it at all.
+        var uploadTasks = _servers
+            .Where(server => options.Include == null || perServer[server].Count > 0)
+            .Select(server => UploadToServerAsync(server, perServer[server], cancellationToken));
+
+        var serverResults = await Task.WhenAll(uploadTasks);
+        result.ServerResults = serverResults.ToList();
+        result.CompletedAt = DateTime.UtcNow;
+
+        _logger.LogInformation(
+            "Distribution complete: {Success}/{Total} servers, {Duration:F1}s",
+            result.SuccessCount, result.TotalServers, result.TotalDuration.TotalSeconds);
+
+        return result;
     }
 
     /// <summary>
@@ -119,7 +256,8 @@ public class SftpDistributorService
         var stopwatch = Stopwatch.StartNew();
         var result = new ServerUploadResult { ServerName = server.Name };
 
-        var files = FilesForServer(server, batch);
+        var files = batch;
+        result.Files = files.Select(f => f.RelativePath).ToList();
         if (files.Count == 0)
         {
             // Nothing to deliver, so don't connect: an unreachable host has nothing to fail.
@@ -231,6 +369,7 @@ public class SftpDistributorService
                         continue;
                     }
 
+                    result.FailedFiles = failed;
                     // Named, not just counted: a per-server count tells the operator
                     // something broke but not what is now stale on that host.
                     result.ErrorMessage = failed.Count <= 5
@@ -286,12 +425,14 @@ public class SftpDistributorService
         {
             stopwatch.Stop();
             result.Duration = stopwatch.Elapsed;
+            if (!result.Success && result.FailedFiles.Count == 0)
+                result.FailedFiles = result.Files.ToList();
         }
 
         return result;
     }
 
-    private SftpClient CreateSftpClient(ServerConfig server, Action<string> onRejected)
+    internal SftpClient CreateSftpClient(ServerConfig server, Action<string> onRejected)
     {
         ConnectionInfo connectionInfo;
 
@@ -432,7 +573,7 @@ public class SftpDistributorService
         return Task.CompletedTask;
     }
 
-    private static string BuildRemotePath(string basePath, string relativePath)
+    internal static string BuildRemotePath(string basePath, string relativePath)
     {
         // Normalize to forward slashes for Linux
         var normalized = relativePath.Replace('\\', '/');
