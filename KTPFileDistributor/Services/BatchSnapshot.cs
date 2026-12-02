@@ -36,7 +36,16 @@ public sealed class BatchSnapshot : IDisposable
 
             if (!File.Exists(change.FullPath))
             {
-                snapshot.Files.Add(With(change, FileOperation.Delete, null, 0, null));
+                // Only a real delete (or the old name of a rename) deletes remotely. A file that
+                // vanished under a pending change, e.g. its directory was moved away, stays on
+                // the fleet and is reported, rather than deleted on a timing accident.
+                if (change.ChangeType == WatcherChangeTypes.Deleted)
+                    snapshot.Files.Add(With(change, FileOperation.Delete, null, 0, null));
+                else
+                {
+                    logger.LogWarning("{File} is gone but no delete was seen; left on every host", change.RelativePath);
+                    snapshot.Failures.Add((change, "gone without a delete event; not deleted remotely"));
+                }
                 continue;
             }
 

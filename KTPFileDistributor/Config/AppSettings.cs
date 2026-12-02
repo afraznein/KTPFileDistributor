@@ -50,15 +50,15 @@ public class AppSettings
     public bool IncludeSubdirectories { get; set; } = true;
 
     /// <summary>
-    /// Watcher event buffer in bytes. The framework default (8 KB) overflows on a large copy-in,
-    /// and the events it drops are never recovered.
+    /// Watcher event buffer in bytes (framework default 8 KB). On Linux the kernel queue
+    /// (fs.inotify.max_queued_events) is the other limit; events lost either way are not recovered.
     /// </summary>
     public int WatcherBufferSize { get; set; } = 64 * 1024;
 
     /// <summary>
-    /// When a directory is created in, moved into, or renamed inside the watch tree, queue the
-    /// matching files already in it. inotify reports only the directory, so without this a
-    /// moved-in directory distributes nothing.
+    /// When a directory is created in or moved into the watch tree, queue the matching files
+    /// already in it. inotify reports only the directory, so without this a moved-in directory
+    /// distributes nothing. A directory renamed inside the tree is not enumerated.
     /// </summary>
     public bool EnumerateNewDirectories { get; set; } = true;
 

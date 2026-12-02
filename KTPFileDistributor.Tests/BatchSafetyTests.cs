@@ -77,16 +77,29 @@ public class BatchSnapshotTests
     }
 
     [Fact]
-    public void AnUploadEventForAFileThatIsGoneIsADelete()
+    public void ADeleteEventForAMissingFileIsADelete()
     {
         using var tree = new TempTree();
 
         using var snap = BatchSnapshot.Create(
-            new[] { tree.Event("gone.cfg", WatcherChangeTypes.Changed) }, tree.Snapshots, NullLogger.Instance);
+            new[] { tree.Event("gone.cfg", WatcherChangeTypes.Deleted) }, tree.Snapshots, NullLogger.Instance);
 
         var f = Assert.Single(snap.Files);
         Assert.Equal(FileOperation.Delete, f.Operation);
         Assert.Null(f.Md5);
+    }
+
+    // A directory moved out of the tree under a pending edit must not delete fleet-wide.
+    [Fact]
+    public void AChangeEventForAFileThatIsGoneIsReportedNotDeleted()
+    {
+        using var tree = new TempTree();
+
+        using var snap = BatchSnapshot.Create(
+            new[] { tree.Event("maps/foo.bsp", WatcherChangeTypes.Changed) }, tree.Snapshots, NullLogger.Instance);
+
+        Assert.Empty(snap.Files);
+        Assert.Equal("maps/foo.bsp", Assert.Single(snap.Failures).File.RelativePath);
     }
 
     [Fact]
@@ -185,6 +198,21 @@ public class ChangeDebouncerStopTests
         await Task.Delay(500);
 
         Assert.Equal("dodserver.cfg", Assert.Single(drained).RelativePath);
+        Assert.Equal(0, fired);
+    }
+
+    [Fact]
+    public async Task AChangeAfterStopIsNeverQueued()
+    {
+        var fired = 0;
+        var debouncer = new ChangeDebouncer(NullLogger<ChangeDebouncer>.Instance, debounceDelayMs: 100);
+        debouncer.OnBatchReady += _ => { Interlocked.Increment(ref fired); return Task.CompletedTask; };
+
+        debouncer.StopAndDrain();
+        debouncer.AddChange(new FileChangeEvent { RelativePath = "late.cfg" });
+        await Task.Delay(300);
+
+        Assert.Empty(debouncer.StopAndDrain());
         Assert.Equal(0, fired);
     }
 }

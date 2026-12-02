@@ -20,9 +20,12 @@ All notable changes to KTP File Distributor will be documented in this file.
 - **Watcher overflow is less likely and no longer silent.** `WatcherBufferSize` defaults to
   64 KB (the framework default is 8 KB), and a watcher error posts a Discord alert saying
   changes around that time may not have been sent.
-- **A directory moved into or renamed inside the tree now distributes its files**
-  (`EnumerateNewDirectories`, on by default). inotify reports only the directory. The old path
-  of a renamed directory is still not deleted remotely.
+- **A directory moved into the tree from outside now distributes its files**
+  (`EnumerateNewDirectories`, on by default). inotify reports only the directory. A directory
+  renamed inside the tree is deliberately not enumerated, and nothing is deleted for it.
+- **A file that vanishes under a pending change is no longer deleted fleet-wide.** Only a real
+  delete event (or the old name of a rename) deletes remotely; otherwise the file is left on
+  every host and named in the embed.
 - **A delete no longer reads as a 0-byte upload in Discord.** Each line says `UPLOADED` or
   `DELETED`; a batch with a delete gets its own title and colour. A long file list now ends
   `(+N more file(s))` rather than a bare `...`.
@@ -35,6 +38,13 @@ All notable changes to KTP File Distributor will be documented in this file.
 - **Changes still debouncing at stop are named** at Warning and in the shutdown embed.
 - **An unreachable host no longer holds upload slots.** Targets connect before taking a
   `MaxConcurrentUploads` slot.
+
+### Changed (deploy notes)
+- Batches no longer overlap, so a host that is down makes every batch, and every batch queued
+  behind it, wait about 96 s with the shipped retry settings.
+- Temp-and-rename replaces a remote symlink at the target with a regular file, leaves the new
+  file owned by the SFTP user, and needs write permission on the destination directory. Check
+  the targets for symlinks and directory permissions before deploying.
 
 ### Changed
 - **The FastDL target now names what may be published instead of what may not.** Its filter

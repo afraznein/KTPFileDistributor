@@ -30,6 +30,12 @@ public class ChangeDebouncer : IDisposable
     /// </summary>
     public void AddChange(FileChangeEvent change)
     {
+        if (_disposed)
+        {
+            _logger.LogWarning("Change to {Path} arrived after stop; NOT sent", change.RelativePath);
+            return;
+        }
+
         // Use relative path as key to deduplicate changes to the same file
         _pendingChanges.AddOrUpdate(
             change.RelativePath,

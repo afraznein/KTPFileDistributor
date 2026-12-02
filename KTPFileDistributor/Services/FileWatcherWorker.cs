@@ -18,6 +18,7 @@ public class FileWatcherWorker : BackgroundService
     private readonly DiscordNotificationService _discord;
     private readonly ChangeDebouncer _debouncer;
     private FileSystemWatcher? _watcher;
+    private DateTime _lastWatcherAlert = DateTime.MinValue;
 
     public FileWatcherWorker(
         ILogger<FileWatcherWorker> logger,
@@ -155,11 +156,12 @@ public class FileWatcherWorker : BackgroundService
 
     private void OnFileRenamed(object sender, RenamedEventArgs e)
     {
-        // Only the new path is queued: the old directory's files stay on every host, which
-        // fails safe, rather than a directory rename deleting a subtree fleet-wide.
+        // A directory renamed inside the tree is not enumerated: renaming to park it would push
+        // a duplicate tree everywhere. Its files stay on every host under the old path.
         if (Directory.Exists(e.FullPath))
         {
-            QueueDirectoryContents(e.FullPath);
+            _logger.LogWarning("Directory renamed {Old} -> {New}; nothing distributed or deleted for it",
+                GetRelativePath(e.OldFullPath), GetRelativePath(e.FullPath));
             return;
         }
 
@@ -203,8 +205,8 @@ public class FileWatcherWorker : BackgroundService
     }
 
     /// <summary>
-    /// inotify reports a moved-in or renamed directory as one event, with nothing for the
-    /// files inside it.
+    /// inotify reports a directory moved in from outside the tree as one Created event, with
+    /// nothing for the files inside it.
     /// </summary>
     private void QueueDirectoryContents(string directory)
     {
@@ -247,8 +249,13 @@ public class FileWatcherWorker : BackgroundService
         _logger.LogError(error, "File watcher error; events in this window may be lost");
 
         // Nothing rescans the tree, so a dropped event means a file that is never sent.
+        // Throttled: an overflow storm during a big copy-in would otherwise flood the relay.
         var at = DateTime.UtcNow;
-        _ = _discord.NotifyWatcherErrorAsync(error?.Message ?? "unknown error", at);
+        if (at - _lastWatcherAlert >= TimeSpan.FromMinutes(5))
+        {
+            _lastWatcherAlert = at;
+            _ = _discord.NotifyWatcherErrorAsync(error?.Message ?? "unknown error", at);
+        }
 
         // Try to restart the watcher
         try

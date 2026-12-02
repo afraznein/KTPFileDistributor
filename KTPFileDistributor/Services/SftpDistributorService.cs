@@ -252,7 +252,7 @@ public class SftpDistributorService
                 catch (Exception ex) when (rejectedHostKey != null)
                 {
                     result.ErrorMessage = $"host key refused (offered SHA256:{rejectedHostKey})";
-                    _logger.LogError(ex, "Refused {Server}: host key SHA256:{Offered} does not match its pin",
+                    _logger.LogError(ex, "Refused {Server}: host key SHA256:{Offered} does not match its pin, or it has none and RequireHostKeys is on",
                         server.Name, rejectedHostKey);
                     break;
                 }

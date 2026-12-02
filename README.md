@@ -93,8 +93,8 @@ The four settings after `ConnectionTimeoutSeconds` can be left out; the values s
 
 | Setting | What it does |
 |---------|--------------|
-| `WatcherBufferSize` | Watcher event buffer in bytes. The framework default (8 KB) overflows on a large copy-in, and dropped events are never recovered. A watcher error now posts a Discord alert saying changes around that time may not have been sent. |
-| `EnumerateNewDirectories` | When a directory is created in, moved into, or renamed inside the watch tree, queue the matching files already in it. inotify reports only the directory, so with this off a moved-in directory distributes nothing. A renamed directory's **old** path is not deleted remotely; those copies stay on every host. |
+| `WatcherBufferSize` | Watcher event buffer in bytes (framework default 8 KB). On Linux the kernel's `fs.inotify.max_queued_events` is the other limit. Dropped events are never recovered, so a watcher error posts a Discord alert (at most one per 5 minutes) saying changes around that time may not have been sent. |
+| `EnumerateNewDirectories` | When a directory is created in or moved into the watch tree from outside, queue the matching files already in it. inotify reports only the directory, so with this off a moved-in directory distributes nothing. A directory **renamed inside** the tree is not enumerated (renaming to park it would otherwise push a duplicate tree everywhere) and nothing is deleted for it: its files stay on every host under the old path, and the new path is not sent. Copy files; don't move or rename directories. |
 | `SnapshotDirectory` | Where each batch's private copy of its files goes (empty = system temp, which is private under the unit's `PrivateTmp`). A setting inside the watch tree is refused and falls back to temp. |
 | `RequireHostKeys` | Refuse any target without `hostKeySha256`. Off by default; each unpinned target logs the fingerprint it was offered, once per process. |
 
@@ -327,7 +327,7 @@ tail -f /opt/ktp-file-distributor/logs/distributor-*.log
 1. Place files in the watch directory (configured value: `/home/dod/distribute`; the compiled-in default, used only if `appsettings.json` omits the key, is `/srv/ktp/sync`)
 2. The service detects changes and waits for the debounce period (default: 5 seconds)
 3. Multiple changes to the same file are deduplicated (only the latest version is uploaded)
-4. After the quiet period the batch starts. Only one batch runs at a time. Each file is copied once to a private snapshot and hashed, and every server gets that copy. Whether a path is uploaded or deleted is decided now, from whether the file exists, not from the event that queued it. A file whose size or mtime moves during the snapshot is left for a later batch (its own write events bring it back).
+4. After the quiet period the batch starts. Only one batch runs at a time. Each file is copied once to a private snapshot and hashed, and every server gets that copy. A path that exists is uploaded whatever event queued it. A path that is gone is deleted only if its last event was a delete (or the old name of a rename); a file that vanished under a pending change, say because its directory was moved out, is left on every host and named in the embed. A file whose size or mtime moves during the snapshot is left for a later batch (its own write events bring it back).
 5. Each upload is written as `<path>.ktpdist-tmp` beside the target and renamed over it, so a reader never sees a partial file and a failed transfer leaves the old copy, not a truncated one. The old file's mode is copied to the new one.
 6. A Discord notification is sent with the distribution results. Each file is labelled `UPLOADED` or `DELETED`, and a batch that deletes anything has its own title and colour.
 
@@ -339,7 +339,8 @@ tail -f /opt/ktp-file-distributor/logs/distributor-*.log
 - **Rename handling**: Renaming a watched file uploads it under the new name and deletes the old remote copy. Renaming to a non-watched extension deletes the remote copy without re-uploading. Both are destructive remote side effects — a rename in the watch directory removes the old file from every server whose `includePatterns`/`excludePatterns` accept that path.
 - **Remote directory creation**: Remote directories are automatically created as needed during upload
 - **Startup/shutdown notifications**: Discord notifications are sent when the service starts and stops. A stop with changes still inside the debounce window names them, at Warning in the journal and in the shutdown embed: they were not sent, and nothing will send them until they are touched again.
-- **Unreachable hosts**: a target connects before it takes one of the `MaxConcurrentUploads` slots, so a host that is down spends its timeouts without blocking the healthy ones. Because batches run one at a time, a down host still makes each batch last until its retries run out.
+- **Unreachable hosts**: a target connects before it takes one of the `MaxConcurrentUploads` slots, so a host that is down spends its timeouts without blocking the healthy ones. Because batches run one at a time, a down host still makes each batch last until its retries run out (about 96 s with the shipped settings), and every later batch waits behind it.
+- **Temp-and-rename uploads differ from the old in-place overwrite**: a remote symlink at the target path is replaced by a regular file (the old upload wrote through it), the new file is owned by the SFTP user, and the SFTP user needs write permission on the destination directory, not just the file. A transfer cut off with the connection leaves `<path>.ktpdist-tmp` behind until the next upload of that path.
 
 ### Directory Structure
 
