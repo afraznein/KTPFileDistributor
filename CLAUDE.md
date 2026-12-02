@@ -38,6 +38,11 @@ Output goes to `publish/` folder.
 ## Deployment
 Files are deployed to `/opt/ktp-file-distributor/` on the data server (<DATA_SERVER_IP>).
 
+The service runs as **`ftpuser`**, not `dod` (no `dod` user exists there). The unit makes everything
+but its private `/tmp` read-only except `/opt/ktp-file-distributor/logs` and `/var/www/fastdl` (the localhost FastDL target).
+The state files (`push-ledger.jsonl`, `retry-queue.json`, `delete-holds.json`) default to `logs/`;
+`StateDirectory` moves them, and a path inside the watch tree is refused.
+
 ### Update Procedure (binary only, preserves config)
 1. Upload `publish/KTPFileDistributor` to `/tmp/` on data server via SFTP
 2. SSH into data server and run:
@@ -59,13 +64,15 @@ sudo systemctl status ktp-file-distributor
 The backup is the only rollback copy: nothing else keeps the outgoing binary. Record its md5 as the rollback pin.
 
 ### Fresh Install
-1. Upload entire `publish/` folder contents to `/tmp/ktp-file-distributor/` on data server
-2. SSH in and run:
+1. Upload the `publish/` folder itself to `/tmp/ktp-file-distributor/publish/` on data server
+2. SSH in and run it from the PARENT directory — `install.sh` copies `./publish/*` relative to
+   the working directory, so running it from inside `publish/` fails:
 ```bash
 cd /tmp/ktp-file-distributor
-chmod +x install.sh
-sudo ./install.sh
+chmod +x publish/install.sh
+sudo ./publish/install.sh
 ```
+   It refuses to run if `ftpuser` does not exist, and leaves an existing watch tree's owner alone.
 3. Edit `/opt/ktp-file-distributor/appsettings.json` and `/opt/ktp-file-distributor/servers.json` with actual values
 
 ## Configuration Files (on data server)
@@ -169,8 +176,8 @@ sudo journalctl -u ktp-file-distributor -f
 ## How It Works
 1. Place files in watch directory (e.g., `/home/dod/distribute/maps/dod_example.bsp`)
 2. Service detects changes, waits 5 seconds for debounce
-3. Uploads to ALL enabled servers in parallel
-4. Sends Discord notification with results
+3. Uploads to every enabled server whose `includePatterns`/`excludePatterns` accept the path, in parallel; deletes (renames included) are held `DeleteHoldMinutes` (10 by default) with a Discord warning first
+4. Sends Discord notification with results; failed (target, path) pairs go to `retry-queue.json`
 
 ## SSH Access
 
@@ -184,6 +191,6 @@ For data server deployment/management, use Python/Paramiko:
 See `N:\Nein_\KTP Git Projects\CLAUDE.md` for paramiko SSH documentation.
 
 ## Related
-- Game Servers: Atlanta (<ATL_BM_GAME_IP>), Dallas (<DAL_GAME_IP>), Denver (<DEN_GAME_IP>), New York (<NYC_GAME_IP>)
+- Game Servers: Atlanta (<ATL_BM_GAME_IP>), Dallas (<DAL_GAME_IP>), Denver (<DEN_GAME_IP>), New York (<NYC_GAME_IP>), Chicago (<CHI_GAME_IP>)
 - Data Server: <DATA_SERVER_IP>
-- FastDL URL: http://<DATA_SERVER_IP>/dod/
+- FastDL URL (the game servers' `sv_downloadurl`): https://fastdl.ktpdod.com/dod/

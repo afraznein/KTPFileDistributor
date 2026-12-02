@@ -7,9 +7,10 @@ description: Use BEFORE modifying, building, or deploying KTPFileDistributor —
 
 .NET 8 Worker Service running on the data server. Watches a directory
 (`/home/dod/distribute`) for file changes and SFTPs them out in parallel to
-every fleet game server plus FastDL. Single point of failure for plugin/map/
-config distribution across the whole fleet — a silent bug here means stale
-files on 24 live instances, not just one.
+every fleet game server plus FastDL. Single point of failure for map/asset/
+config distribution across the whole fleet (plugins are not watched; they
+ship through `stage-wave.py`) — a silent bug here means stale files on every
+live instance, not just one. It runs as `ftpuser`; see `CLAUDE.md` § Deployment.
 
 ## Hard safety rules
 - **Never restart a game server** (any `dodserver` instance) without explicit
@@ -32,9 +33,11 @@ files on 24 live instances, not just one.
 - Changes still in the debounce window at stop are named in the journal and
   the shutdown embed, but are not sent.
 - After distributing anything fleet-wide through this service, verify with
-  md5 across all 24 instances and check `find /tmp -maxdepth 1 -name
-  'core.*' -mtime -1` on affected hosts — a game-tree `core.*` search always
-  looks clean whether or not something crashed.
+  md5 across every instance (or `KTPFileDistributor --verify`) and check
+  `find /tmp -maxdepth 1 -name 'core.*' ! -name '*.bt' ! -name '*.reported' -mtime -1`
+  on affected hosts — a game-tree `core.*` search always looks clean whether or
+  not something crashed, and without the exclusions the crash reporter's
+  sidecar files count as new cores.
 - Comments: short, explain why not what, no ticket/finding IDs, never delete
   a tripwire fact when trimming.
 
@@ -154,8 +157,8 @@ the copies in README/CLAUDE.md are placeholder templates.
    .\build-linux.ps1
    ```
    Output goes to `publish/`.
-2. Version bump: bump the version string, add a `CHANGELOG.md` section,
-   update the version line in `README.md`.
+2. Version bump: bump `<Version>` in `KTPFileDistributor.csproj` and add a
+   `CHANGELOG.md` section. The README carries no version line.
 3. Binary-only update (preserves config) — upload `publish/KTPFileDistributor`
    to `/tmp/` on the data server, then back up first (the only rollback copy)
    and stop/copy/start:
@@ -174,8 +177,9 @@ the copies in README/CLAUDE.md are placeholder templates.
    sudo systemctl start ktp-file-distributor
    sudo systemctl status ktp-file-distributor
    ```
-   Fresh install (new host or full redeploy) uses `install.sh` — see
-   `SYNC_NEW_SERVER.md`.
+   Fresh install (new host or full redeploy) uses `install.sh`, run from the
+   directory that contains `publish/` — see `CLAUDE.md` § Fresh Install.
+   Seeding a new target with files that already exist: `SYNC_NEW_SERVER.md`.
 4. Post-deploy: `sudo journalctl -u ktp-file-distributor -f` and confirm a
    startup Discord notification lands, then trigger a small test file change
    and confirm the distribution embed reports all servers, not just some.
