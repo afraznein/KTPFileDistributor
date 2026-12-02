@@ -34,9 +34,16 @@ echo "Creating installation directory..."
 mkdir -p "$INSTALL_DIR"
 mkdir -p "$INSTALL_DIR/logs"
 
-# Copy files (assumes published files are in current directory)
-echo "Copying application files..."
-cp -r ./publish/* "$INSTALL_DIR/"
+# Published files are either in ./publish (run from the build output's parent) or beside
+# this script (build-linux.ps1 copies install.sh into publish/ and says to run it there).
+if [ -f ./publish/KTPFileDistributor ]; then
+    SRC_DIR=./publish
+else
+    SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
+fi
+[ -f "$SRC_DIR/KTPFileDistributor" ] || { echo "No KTPFileDistributor binary in $SRC_DIR"; exit 1; }
+echo "Copying application files from $SRC_DIR..."
+cp -r "$SRC_DIR"/. "$INSTALL_DIR/"
 
 # Create the watch directory only if it is missing. An existing tree keeps its owner:
 # on the data server it is distributor:distributor, and the service user is in that group.
