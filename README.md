@@ -108,9 +108,9 @@ The settings after `ConnectionTimeoutSeconds` can be left out; the values shown 
 | `EnumerateNewDirectories` | When a directory is created in or moved into the watch tree from outside, queue the matching files already in it. inotify reports only the directory, so with this off a moved-in directory distributes nothing. A directory **renamed inside** the tree is not enumerated (renaming to park it would otherwise push a duplicate tree everywhere) and nothing is deleted for it: its files stay on every host under the old path, and the new path is not sent. Copy files; don't move or rename directories. |
 | `SnapshotDirectory` | Where each batch's private copy of its files goes (empty = system temp, which is private under the unit's `PrivateTmp`). A setting inside the watch tree is refused and falls back to temp. |
 | `RequireHostKeys` | Refuse any target without `hostKeySha256`. Off by default; each unpinned target logs the fingerprint it was offered, once per process. |
-| `StateDirectory` | Where `push-ledger.jsonl`, `retry-queue.json` and `delete-holds.json` live. Empty = the install dir's `logs/`, which the unit already makes writable. A path inside the watch tree is refused (it would be distributed). |
-| `PushLedgerEnabled` | Append one JSON line per batch to `push-ledger.jsonl`: time, kind (`change`, `retry`, `hold-release`), each path with its operation and the md5 of the exact bytes sent, held and cancelled deletes, and each target's result with the paths that failed there. The embed shows the first 8 hex digits of each md5. |
-| `RetryIntervalMinutes` | Failed (target, path) pairs are kept in `retry-queue.json` and retried this often until they land. A pair is dropped when a later change overtakes it (the local file now calls for the other operation) or its target leaves `servers.json`. `0` turns retries off. |
+| `StateDirectory` | Where `push-ledger.jsonl`, `retry-queue.json`, `delete-holds.json`, `last-sent.json` and pending `--resend` requests live. Empty = the install dir's `logs/`, which the unit already makes writable. A path inside the watch tree is refused (it would be distributed). |
+| `PushLedgerEnabled` | Append one JSON line per batch to `push-ledger.jsonl`: time, kind (`change`, `retry`, `hold-release`, `resend`), each path with its operation and the md5 of the exact bytes sent, held and cancelled deletes, and each target's result with the paths that failed there. The embed shows the first 8 hex digits of each md5. |
+| `RetryIntervalMinutes` | Failed (target, path) pairs are kept in `retry-queue.json` and retried this often until they land. Discord hears about a pair once when it first fails (the batch's own red embed, or a "not landing" embed from the retry pass) and once more when it lands or is dropped; the passes in between are silent. That "already alerted" mark is kept in `retry-queue.json`, so a restart does not alert again. Every pass still writes its ledger line and a journal line. A pair is dropped when a later change overtakes it (the local file now calls for the other operation), its target leaves `servers.json`, or the path is now filtered out for that target (`excludePatterns`, `includePatterns`, `WatchPatterns`). `0` turns retries off. |
 | `DeleteHoldMinutes` | Every delete, renames included, is held this long with a Discord warning naming the paths and when they apply. Putting the file back at the same path cancels it. Holds are on disk, so a restart neither loses nor hastens one. `0` applies deletes at once (the pre-hold behaviour). |
 
 `WatchPatterns` is the global gate: a file whose extension isn't listed is dropped before
@@ -350,9 +350,47 @@ tail -f /opt/ktp-file-distributor/logs/distributor-*.log
 - **File deletion sync**: When files are deleted in the watch directory, they're also deleted on remote servers, after the `DeleteHoldMinutes` hold (10 minutes by default) and a Discord warning; restoring the file inside the hold cancels it. Delete failures are handled exactly like upload failures (since 1.1.4): the file is recorded, the rest of the batch still applies, the batch is retried, and on exhaustion the server is marked failed with the offending paths named. The Discord embed is the signal — before 1.1.4 it reported success for a server still holding the file, which is why this line used to say the opposite.
 - **Rename handling**: Renaming a watched file uploads it under the new name and deletes the old remote copy. Renaming to a non-watched extension deletes the remote copy without re-uploading. Both are destructive remote side effects — a rename in the watch directory removes the old file from every server whose `includePatterns`/`excludePatterns` accept that path.
 - **Remote directory creation**: Remote directories are automatically created as needed during upload
-- **Startup/shutdown notifications**: Discord notifications are sent when the service starts and stops. A stop with changes still inside the debounce window names them, at Warning in the journal and in the shutdown embed: they were not sent, and nothing will send them until they are touched again.
+- **Startup/shutdown notifications**: Discord notifications are sent when the service starts and stops. A stop with changes still inside the debounce window names them, at Warning in the journal and in the shutdown embed: they were not sent, and nothing will send them until they change again or are sent with `--resend`.
 - **Unreachable hosts**: a target connects before it takes one of the `MaxConcurrentUploads` slots, so a host that is down spends its timeouts without blocking the healthy ones. Because batches run one at a time, a down host still makes each batch last until its retries run out (about 96 s with the shipped settings), and every later batch waits behind it.
 - **Temp-and-rename uploads differ from the old in-place overwrite**: a remote symlink at the target path is replaced by a regular file (the old upload wrote through it), the new file is owned by the SFTP user, and the SFTP user needs write permission on the destination directory, not just the file. A transfer cut off with the connection leaves `<path>.ktpdist-tmp` behind until the next upload of that path.
+
+### What editing the watch tree does
+
+Only bytes go out. A `chmod`, `chown` or `touch` that leaves a file's bytes alone does **not** resend it,
+even recursively over the whole tree. inotify reports those as changes, so before this the service
+re-pushed every file a recursive `chown` touched, overwriting newer copies on the instances. Now a
+change event is skipped for each target already holding those exact bytes: the md5 each target last
+confirmed is kept in `last-sent.json`, and a file no target has confirmed since this version started
+is judged by the size and mtime it had when the service started. One case still sends: a `touch` of
+a file no target has confirmed since this version was installed moves its mtime, so it goes out. A file that
+cancels a held delete, a new file, and a rename always go out. To send a file on purpose, use `--resend`.
+
+Three hazards remain, and they are deliberate:
+
+1. **Removing a file deletes it on every target that accepts it** (after the `DeleteHoldMinutes`
+   hold). To un-distribute a per-instance file, fix the instances first, then remove the source.
+2. **A rename is a delete of the old name**, held 10 minutes like any delete. Renaming `foo.cfg` to
+   `foo.cfg.bak` to park it deletes `foo.cfg` fleet-wide. Copy, never move or rename, inside the tree.
+3. **A file ships only on an event, never by enumeration.** A file copied in while the service was
+   stopped, or one whose event was lost, stays unsent until it changes or is resent. `--verify` shows
+   what is missing.
+
+### Sending a file again (`--resend`)
+
+```bash
+sudo -u ftpuser /opt/ktp-file-distributor/KTPFileDistributor --resend maps/dod_caen2.txt
+sudo -u ftpuser /opt/ktp-file-distributor/KTPFileDistributor --resend maps/      # everything under maps/
+```
+
+Sends every watched file whose path starts with the argument to every target that accepts it, whether
+or not the targets already hold those bytes. The command lists the matches and leaves a request file
+in the state directory; the running service picks it up within about 30 s and sends it as a normal
+batch (kind `resend`), so the same `WatchPatterns`, per-target `includePatterns`/`excludePatterns`,
+batch gate, held-delete rules and host-key pins apply, and the result posts to Discord. It reads the
+install directory's `appsettings.json` wherever it is run from. An empty argument is refused (no
+whole-tree resend), and so is one that matches nothing. Run it as the service user so the request
+file is the service's to remove. This is a fleet-wide deploy of those paths: run `--verify --prefix`
+first if the instances might hold newer copies.
 
 ### Checking the fleet against the tree (`--verify`)
 

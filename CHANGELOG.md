@@ -5,6 +5,32 @@ All notable changes to KTP File Distributor will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- **A `chmod`, `chown` or `touch` no longer re-pushes the file, and a recursive one no longer
+  re-pushes the tree.** inotify reports attribute changes as `Changed`, so a `chown -R` on the watch
+  tree sent every file to every target, overwriting newer copies on the instances. A `Changed` event
+  is now skipped for each target already holding those exact bytes: the md5 each target last
+  confirmed is kept in `last-sent.json` in `StateDirectory`, and a file no target has confirmed yet is
+  judged by the size and mtime it had at startup (a chmod or chown moves neither). The skipped paths
+  are logged. A real content change, a new file, a rename, and a file that cancels a held delete still
+  go out. The one case still sent: a `touch` of a file no target has confirmed since this version was
+  installed. `last-sent.json` starts empty, so that window closes path by path as files are sent.
+- **A (target, path) pair that keeps failing no longer posts a red embed every retry pass.** It is
+  still retried every `RetryIntervalMinutes`; Discord hears once when it first fails and once when it
+  lands ("recovered", green) or is dropped. The "already alerted" mark is kept in `retry-queue.json`,
+  so a restart does not alert again; a queue written by an older version alerts once on the first
+  pass. Each retry pass still writes its ledger line: the ledger is the record of attempts and is not
+  a notification channel.
+- **A retry pair whose path is now filtered out for its target is dropped.** Adding an
+  `excludePatterns` entry for a per-instance file, the documented remedy, used to leave its pairs
+  retried for ever without ever being sent.
+
+### Added
+- **`--resend <path|prefix>`.** Sends every watched file under the prefix to every target that
+  accepts it, regardless of what the targets hold. It leaves a request in `StateDirectory` that the
+  running service carries out within about 30 s as a `resend` batch, through the same filters, batch
+  gate, held-delete rules and host-key pins. An empty prefix and one that matches nothing are refused.
+  "Touch it to resend" no longer works for a file the targets already hold; the shutdown and
+  watcher-error embeds now point to `--resend`.
 - **The unit file and `install.sh` now match the data server.** The service runs as `ftpuser` (the repo said `dod`, which does not exist there), and the unit grants write access to `/var/www/fastdl`, the localhost FastDL target. `install.sh` refuses to run if the service user is missing and no longer re-owns an existing watch tree.
 - **Uploads no longer truncate the live remote file.** Each file is written to
   `<path>.ktpdist-tmp` beside the target and renamed over it with the OpenSSH `posix-rename`

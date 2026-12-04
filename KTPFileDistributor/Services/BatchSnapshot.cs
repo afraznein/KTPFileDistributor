@@ -74,7 +74,7 @@ public sealed class BatchSnapshot : IDisposable
                     continue;
                 }
 
-                snapshot.Files.Add(With(change, FileOperation.Upload, copy, beforeLength, Md5Hex(copy)));
+                snapshot.Files.Add(With(change, FileOperation.Upload, copy, beforeLength, Md5Hex(copy), beforeWrite));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -92,7 +92,8 @@ public sealed class BatchSnapshot : IDisposable
         return Convert.ToHexString(MD5.HashData(stream)).ToLowerInvariant();
     }
 
-    private static FileChangeEvent With(FileChangeEvent e, FileOperation op, string? snapshotPath, long size, string? md5) => new()
+    private static FileChangeEvent With(FileChangeEvent e, FileOperation op, string? snapshotPath, long size, string? md5,
+        DateTime? lastWriteUtc = null) => new()
     {
         FullPath = e.FullPath,
         RelativePath = e.RelativePath,
@@ -101,7 +102,8 @@ public sealed class BatchSnapshot : IDisposable
         FileSize = size,
         Operation = op,
         SnapshotPath = snapshotPath,
-        Md5 = md5
+        Md5 = md5,
+        LastWriteUtc = lastWriteUtc
     };
 
     public void Dispose()

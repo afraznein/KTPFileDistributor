@@ -91,10 +91,11 @@ live instance, not just one. It runs as `ftpuser`; see `CLAUDE.md` § Deployment
   README is the standing example of a SUCCESS report while every client 404'd.
   Anything whose correctness matters needs its own verification after the push.
 - **Distribution is change-driven; it does not rescan.** A file sitting in the
-  watch tree that nobody has touched has never been sent, so its presence there
+  watch tree that nobody has changed has never been sent, so its presence there
   is not evidence any server has it. Failed (target, path) pairs are retried
   from `retry-queue.json`, and `KTPFileDistributor --verify` reports drift
-  read-only, but nothing pushes an untouched file. One had sat in the tree for months without
+  read-only, but nothing pushes an unchanged file except `--resend`. A `touch`,
+  `chmod` or `chown` is not a resend: a target that already holds the bytes is skipped. One had sat in the tree for months without
   ever landing anywhere while the transport was working perfectly the whole time.
 
 ## Scope: content and assets, never game-server binaries

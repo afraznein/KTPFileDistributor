@@ -85,6 +85,11 @@ public class FileWatcherWorker : BackgroundService
             await ProcessChangesAsync(changes, stoppingToken);
         };
 
+        // Before the watcher, so no event can arrive ahead of it.
+        var baselined = _distributor.CaptureBaseline();
+        _logger.LogInformation("Recorded size and mtime of {Count} watched file(s); a chmod or chown of one "
+            + "does not resend it", baselined);
+
         // Set up file watcher
         SetupFileWatcher();
 
@@ -357,7 +362,7 @@ public class FileWatcherWorker : BackgroundService
         var unsent = _debouncer.StopAndDrain();
         if (unsent.Count > 0)
         {
-            // Nothing enumerates the tree at startup, so these stay unsent until touched again.
+            // Nothing sends from the startup baseline, so these stay unsent until changed or resent.
             _logger.LogWarning("Stopping with {Count} change(s) still in the debounce window, NOT sent: {Paths}",
                 unsent.Count, string.Join(", ", unsent.Select(c => c.RelativePath)));
         }

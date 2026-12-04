@@ -122,7 +122,7 @@ public class DiscordNotificationService
             {
                 new
                 {
-                    name = $"NOT sent ({unsentPaths.Count} change(s) still debouncing; touch them to resend)",
+                    name = $"NOT sent ({unsentPaths.Count} change(s) still debouncing; send them with --resend)",
                     value = ListWithOverflow(unsentPaths.Select(p => $"- `{p}`"), "file"),
                     inline = false
                 }
@@ -147,8 +147,8 @@ public class DiscordNotificationService
                 color = 15548997, // Red
                 description =
                     $"The file watcher failed and was restarted. Changes made around {atUtc:yyyy-MM-dd HH:mm:ss} UTC "
-                    + "may never have been seen, so those files were not distributed. Touch any file copied in "
-                    + "around then to resend it.",
+                    + "may never have been seen, so those files were not distributed. Send any file copied in "
+                    + "around then with --resend <path>.",
                 fields = new[] { new { name = "Error", value = Summarize(message), inline = false } },
                 timestamp = DateTime.UtcNow.ToString("O")
             };
@@ -311,6 +311,80 @@ public class DiscordNotificationService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to send delete-hold notification");
+        }
+    }
+
+    /// <summary>
+    /// A retry pass speaks only when a pair changes state: its first failure, its landing, or its
+    /// being dropped. A pair that fails again on every pass stays quiet.
+    /// </summary>
+    internal static List<object> BuildRetryStateEmbeds(
+        IReadOnlyList<RetryPair> firstFailures, IReadOnlyList<RetryPair> recovered,
+        IReadOnlyList<RetryPair> dropped, int retryMinutes)
+    {
+        static string Line(RetryPair p) =>
+            $"- {p.Server}: {(p.Operation == FileOperation.Delete ? "DELETE" : "UPLOAD")} `{p.Path}`";
+
+        var embeds = new List<object>();
+        if (firstFailures.Count > 0)
+            embeds.Add(new
+            {
+                title = $"File Distributor: {firstFailures.Count} retry pair(s) not landing",
+                description = $"Still retried every {retryMinutes} min, without another message. "
+                    + "You get one more when each lands or is dropped.",
+                color = 15548997, // Red
+                fields = new object[]
+                {
+                    new { name = "Pairs", value = ListWithOverflow(firstFailures.Select(Line), "pair"), inline = false }
+                },
+                timestamp = DateTime.UtcNow.ToString("O")
+            });
+
+        if (recovered.Count > 0 || dropped.Count > 0)
+        {
+            var fields = new List<object>();
+            if (recovered.Count > 0)
+                fields.Add(new { name = $"Landed: {recovered.Count}", value = ListWithOverflow(recovered.Select(Line), "pair"), inline = false });
+            if (dropped.Count > 0)
+                fields.Add(new
+                {
+                    name = $"No longer retried: {dropped.Count} (filtered out, overtaken, or target removed)",
+                    value = ListWithOverflow(dropped.Select(Line), "pair"),
+                    inline = false
+                });
+            embeds.Add(new
+            {
+                title = recovered.Count > 0
+                    ? $"File Distributor: {recovered.Count} retry pair(s) recovered"
+                    : $"File Distributor: {dropped.Count} retry pair(s) dropped",
+                color = recovered.Count > 0 ? 5763719 : 3447003, // Green or Blue
+                fields = fields.ToArray(),
+                timestamp = DateTime.UtcNow.ToString("O")
+            });
+        }
+        return embeds;
+    }
+
+    public async Task NotifyRetryStateAsync(
+        IReadOnlyList<RetryPair> firstFailures, IReadOnlyList<RetryPair> recovered,
+        IReadOnlyList<RetryPair> dropped, int retryMinutes, CancellationToken cancellationToken = default)
+    {
+        if (!_settings.Enabled)
+            return;
+
+        var failures = _settings.NotifyOnFailure ? firstFailures : Array.Empty<RetryPair>();
+        var good = _settings.NotifyOnSuccess ? recovered : Array.Empty<RetryPair>();
+        var embeds = BuildRetryStateEmbeds(failures, good, dropped, retryMinutes);
+        if (embeds.Count == 0)
+            return;
+
+        try
+        {
+            await SendMessageAsync(null, embeds.ToArray(), cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to send retry state notification");
         }
     }
 
