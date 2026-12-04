@@ -10,13 +10,19 @@ namespace KTPFileDistributor.Services;
 
 public sealed class DistributeOptions
 {
-    public static readonly DistributeOptions Change = new();
+    public static readonly DistributeOptions Change = new() { SkipUnchanged = true };
 
-    /// <summary>Recorded in the ledger and embed: "change", "retry" or "hold-release".</summary>
+    /// <summary>Recorded in the ledger and embed: "change", "retry", "hold-release" or "resend".</summary>
     public string Kind { get; init; } = "change";
 
     /// <summary>Take deletes out of the batch and hold them. Off for retries and hold releases.</summary>
     public bool HoldDeletes { get; init; } = true;
+
+    /// <summary>
+    /// Don't send a Changed event's bytes to a target that already holds them. Only watcher
+    /// batches set it; a resend exists to send regardless.
+    /// </summary>
+    public bool SkipUnchanged { get; init; }
 
     /// <summary>Further narrows what each server is given, after its own filter.</summary>
     public Func<ServerConfig, FileChangeEvent, bool>? Include { get; init; }
@@ -33,6 +39,7 @@ public class SftpDistributorService
     private readonly SemaphoreSlim _semaphore;
     private readonly SemaphoreSlim _batchGate = new(1, 1);
     private readonly ConcurrentDictionary<string, byte> _unpinnedLogged = new();
+    private readonly ConcurrentDictionary<string, (long Size, DateTime LastWriteUtc)> _baseline = new();
 
     public SftpDistributorService(
         ILogger<SftpDistributorService> logger,
@@ -48,12 +55,14 @@ public class SftpDistributorService
         Ledger = new PushLedger(Path.Combine(StateDirectory, "push-ledger.jsonl"));
         Retries = new RetryQueue(Path.Combine(StateDirectory, "retry-queue.json"));
         Holds = new DeleteHoldStore(Path.Combine(StateDirectory, "delete-holds.json"));
+        LastSent = new LastSentStore(Path.Combine(StateDirectory, "last-sent.json"));
     }
 
     public string StateDirectory { get; }
     public PushLedger Ledger { get; }
     public RetryQueue Retries { get; }
     public DeleteHoldStore Holds { get; }
+    public LastSentStore LastSent { get; }
     public IReadOnlyList<ServerConfig> Servers => _servers;
 
     private string ResolveStateDirectory()
@@ -69,6 +78,46 @@ public class SftpDistributorService
             return fallback;
         }
         return _settings.StateDirectory;
+    }
+
+    /// <summary>
+    /// Records each watched file's size and mtime before the watcher starts. A path no target has
+    /// confirmed yet is judged against this: a chmod or chown moves neither. Nothing is sent from it.
+    /// </summary>
+    public int CaptureBaseline()
+    {
+        _baseline.Clear();
+        try
+        {
+            foreach (var path in VerifyCommand.LocalFiles(_settings, null))
+            {
+                var info = new FileInfo(Path.Combine(_settings.WatchDirectory, path));
+                _baseline[path] = (info.Length, info.LastWriteTimeUtc);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogError(ex, "Could not read the watch tree for the attribute-change baseline; "
+                + "a chmod or chown of a file not yet sent will send it");
+        }
+        return _baseline.Count;
+    }
+
+    private static string BaselineKey(string relativePath) => relativePath.Replace('\\', '/');
+
+    /// <summary>
+    /// True when this target already holds the bytes of a Changed event, so sending them again
+    /// would only replay an attribute change.
+    /// </summary>
+    internal bool AlreadyOn(ServerConfig server, FileChangeEvent file)
+    {
+        if (file.Operation != FileOperation.Upload || file.ChangeType != WatcherChangeTypes.Changed)
+            return false;
+        if (LastSent.Knows(file.RelativePath))
+            return LastSent.Holds(file.RelativePath, server.Name, file.Md5);
+        return _baseline.TryGetValue(BaselineKey(file.RelativePath), out var seen)
+            && seen.Size == file.FileSize
+            && file.LastWriteUtc == seen.LastWriteUtc;
     }
 
     internal string SnapshotRoot
@@ -109,9 +158,18 @@ public class SftpDistributorService
             result.SnapshotFailures = snapshot.Failures;
             result.Files = ApplyDeleteHolds(snapshot.Files, options, result);
 
+            var include = options.Include;
+            if (options.SkipUnchanged)
+            {
+                // A file that cancelled a held delete must go out even if the bytes match.
+                var cancelled = result.CancelledHolds.ToHashSet();
+                include = (server, f) => (options.Include?.Invoke(server, f) ?? true)
+                    && (cancelled.Contains(f.RelativePath) || !AlreadyOn(server, f));
+            }
+
             try
             {
-                return await SendAsync(result, options, cancellationToken);
+                return await SendAsync(result, options, include, cancellationToken);
             }
             finally
             {
@@ -184,26 +242,55 @@ public class SftpDistributorService
         {
             try
             {
-                Retries.Record(result, DateTime.UtcNow);
+                var transitions = Retries.Record(result, DateTime.UtcNow);
+                result.RetryFirstFailures = transitions.FirstFailures;
+                result.RetryRecovered = transitions.Recovered;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _logger.LogError(ex, "Could not update the retry queue");
             }
         }
+
+        foreach (var file in result.Files)
+            _baseline.TryRemove(BaselineKey(file.RelativePath), out _);
+
+        try
+        {
+            LastSent.Record(result);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Fails safe: a path it cannot record is sent again on its next Changed event.
+            _logger.LogError(ex, "Could not update the last-sent record");
+        }
     }
 
     private async Task<DistributionResult> SendAsync(
-        DistributionResult result, DistributeOptions options, CancellationToken cancellationToken)
+        DistributionResult result, DistributeOptions options,
+        Func<ServerConfig, FileChangeEvent, bool>? include, CancellationToken cancellationToken)
     {
         var perServer = _servers.ToDictionary(
             s => s,
             s => FilesForServer(s, result.Files)
-                .Where(f => options.Include?.Invoke(s, f) ?? true)
+                .Where(f => include?.Invoke(s, f) ?? true)
                 .ToList());
 
         // What the embed and ledger report is what some server was actually given.
         var given = perServer.Values.SelectMany(l => l).Select(f => f.RelativePath).ToHashSet();
+        if (options.SkipUnchanged)
+        {
+            var unchanged = result.Files
+                .Where(f => !given.Contains(f.RelativePath) && _servers.Any(s => s.Accepts(f.RelativePath)))
+                .ToList();
+            if (unchanged.Count > 0)
+            {
+                result.Unchanged = unchanged.Select(f => f.RelativePath).ToList();
+                result.Files = result.Files.Except(unchanged).ToList();
+                _logger.LogInformation("Attribute change only, every target already holds these bytes; not sent: {Paths}",
+                    string.Join(", ", result.Unchanged));
+            }
+        }
         if (options.Include != null)
             result.Files = result.Files.Where(f => given.Contains(f.RelativePath)).ToList();
 

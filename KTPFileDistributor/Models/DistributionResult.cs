@@ -1,5 +1,8 @@
 namespace KTPFileDistributor.Models;
 
+/// <summary>A (target, path) pair in the retry queue.</summary>
+public sealed record RetryPair(string Server, string Path, FileOperation Operation);
+
 /// <summary>
 /// Result of distributing a file to a single server
 /// </summary>
@@ -54,8 +57,20 @@ public class DistributionResult
     /// <summary>Held deletes cancelled because the file came back.</summary>
     public List<string> CancelledHolds { get; set; } = new();
 
-    /// <summary>"change", "retry" or "hold-release".</summary>
+    /// <summary>"change", "retry", "hold-release" or "resend".</summary>
     public string Kind { get; set; } = "change";
+
+    /// <summary>
+    /// Changed events whose bytes every accepting target already holds (a chmod, chown or touch),
+    /// so nothing was sent for them.
+    /// </summary>
+    public List<string> Unchanged { get; set; } = new();
+
+    /// <summary>Retry pairs that failed in this batch and had not been alerted before.</summary>
+    public List<RetryPair> RetryFirstFailures { get; set; } = new();
+
+    /// <summary>Alerted retry pairs that landed in this batch.</summary>
+    public List<RetryPair> RetryRecovered { get; set; } = new();
 
     /// <summary>
     /// Results per server

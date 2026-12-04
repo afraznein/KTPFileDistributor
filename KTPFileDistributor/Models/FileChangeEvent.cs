@@ -52,6 +52,11 @@ public class FileChangeEvent
     /// </summary>
     public string? Md5 { get; set; }
 
+    /// <summary>
+    /// The source's mtime when it was snapshotted; null for a delete.
+    /// </summary>
+    public DateTime? LastWriteUtc { get; set; }
+
     public override string ToString() =>
         $"{ChangeType}/{Operation}: {RelativePath} ({FileSize:N0} bytes)";
 }

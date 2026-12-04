@@ -1,6 +1,7 @@
 using KTPFileDistributor.Config;
 using KTPFileDistributor.Models;
 using KTPFileDistributor.Services;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting.Systemd;
 using Serilog;
 
@@ -15,6 +16,24 @@ try
     Log.Information("Starting KTP File Distributor...");
 
     var builder = Host.CreateApplicationBuilder(args);
+
+    var resend = ResendCommand.Parse(args);
+    if (resend != null)
+    {
+        // Read the install dir's appsettings.json, wherever this is run from: the request must land
+        // in the state directory the running service reads.
+        var installConfig = new ConfigurationBuilder()
+            .SetBasePath(AppContext.BaseDirectory)
+            .AddJsonFile("appsettings.json", optional: true)
+            .AddEnvironmentVariables()
+            .Build();
+        var resendSettings = installConfig.GetSection("AppSettings").Get<AppSettings>() ?? new AppSettings();
+        var stateDirectory = new SftpDistributorService(
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<SftpDistributorService>.Instance,
+            Microsoft.Extensions.Options.Options.Create(resendSettings),
+            Microsoft.Extensions.Options.Options.Create(new List<ServerConfig>())).StateDirectory;
+        return ResendCommand.Run(resend, resendSettings, stateDirectory, Console.Out, DateTime.UtcNow);
+    }
 
     var verify = VerifyCommand.Parse(args);
     if (verify != null)

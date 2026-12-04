@@ -16,7 +16,16 @@ public class RetryQueue
         public DateTime FirstFailedUtc { get; set; }
         public DateTime LastFailedUtc { get; set; }
         public int Failures { get; set; }
+
+        /// <summary>
+        /// A red embed has already named this pair. Kept on disk so a restart does not alert again.
+        /// </summary>
+        public bool Alerted { get; set; }
+
+        public RetryPair ToPair() => new(Server, Path, Operation);
     }
+
+    public sealed record Transitions(List<RetryPair> FirstFailures, List<RetryPair> Recovered);
 
     private readonly string _file;
     private readonly object _lock = new();
@@ -48,10 +57,15 @@ public class RetryQueue
 
     /// <summary>
     /// Folds a batch's outcome in: a pair that failed is added or bumped, a pair that landed is cleared.
+    /// Only a retry batch reports transitions; every other kind posts its own embed for the whole
+    /// batch, so its failures count as alerted.
     /// </summary>
-    public void Record(DistributionResult result, DateTime nowUtc)
+    public Transitions Record(DistributionResult result, DateTime nowUtc)
     {
         var ops = result.Files.ToDictionary(f => f.RelativePath, f => f.Operation);
+        var postsOwnEmbed = result.Kind != "retry";
+        var firstFailures = new List<RetryPair>();
+        var recovered = new List<RetryPair>();
         lock (_lock)
         {
             var changed = false;
@@ -63,7 +77,12 @@ public class RetryQueue
                     var key = (server.ServerName, path);
                     if (!failed.Contains(path))
                     {
-                        changed |= _entries.Remove(key);
+                        if (_entries.Remove(key, out var landed))
+                        {
+                            changed = true;
+                            if (landed.Alerted && !postsOwnEmbed)
+                                recovered.Add(landed.ToPair());
+                        }
                         continue;
                     }
 
@@ -74,28 +93,35 @@ public class RetryQueue
                     }
                     entry.LastFailedUtc = nowUtc;
                     entry.Failures++;
+                    if (!entry.Alerted)
+                    {
+                        entry.Alerted = true;
+                        if (!postsOwnEmbed)
+                            firstFailures.Add(entry.ToPair());
+                    }
                     changed = true;
                 }
             }
             if (changed)
                 Save();
         }
+        return new Transitions(firstFailures, recovered);
     }
 
     /// <summary>
-    /// Drops pairs a later event has overtaken (the local file now calls for the other
-    /// operation) or whose target is no longer configured.
+    /// Drops pairs that can no longer land or no longer should: a later event overtook them,
+    /// the target left servers.json, or the path is now filtered out for that target.
     /// </summary>
-    public int Drop(Func<Entry, bool> stale)
+    public List<Entry> Drop(Func<Entry, bool> stale)
     {
         lock (_lock)
         {
-            var gone = _entries.Where(kv => stale(kv.Value)).Select(kv => kv.Key).ToList();
-            foreach (var key in gone)
-                _entries.Remove(key);
+            var gone = _entries.Where(kv => stale(kv.Value)).ToList();
+            foreach (var kv in gone)
+                _entries.Remove(kv.Key);
             if (gone.Count > 0)
                 Save();
-            return gone.Count;
+            return gone.Select(kv => kv.Value).ToList();
         }
     }
 

@@ -7,8 +7,9 @@ using Microsoft.Extensions.Options;
 namespace KTPFileDistributor.Services;
 
 /// <summary>
-/// Applies held deletes when their hold runs out, and retries (target, path) pairs that did
-/// not land. Both go through the distributor's batch gate, so neither overlaps a live batch.
+/// Applies held deletes when their hold runs out, retries (target, path) pairs that did not
+/// land, and carries out `--resend` requests. All go through the distributor's batch gate, so
+/// none overlaps a live batch.
 /// </summary>
 public class DeferredWorkService : BackgroundService
 {
@@ -19,6 +20,7 @@ public class DeferredWorkService : BackgroundService
     private readonly SftpDistributorService _distributor;
     private readonly DiscordNotificationService _discord;
     private DateTime _nextRetryUtc;
+    private readonly HashSet<string> _resendsDone = new(StringComparer.Ordinal);
 
     public DeferredWorkService(
         ILogger<DeferredWorkService> logger,
@@ -54,6 +56,7 @@ public class DeferredWorkService : BackgroundService
                 try
                 {
                     await ReleaseDueHoldsAsync(DateTime.UtcNow, stoppingToken);
+                    await ProcessResendRequestsAsync(stoppingToken);
                     if (_settings.RetryIntervalMinutes > 0 && DateTime.UtcNow >= _nextRetryUtc)
                     {
                         _nextRetryUtc = DateTime.UtcNow + RetryInterval;
@@ -110,45 +113,121 @@ public class DeferredWorkService : BackgroundService
             await _discord.NotifyDistributionResultAsync(result, cancellationToken);
     }
 
-    internal async Task RetryFailedAsync(CancellationToken cancellationToken)
+    internal sealed record RetryPass(DistributionResult? Result, List<RetryPair> DroppedAfterAlert);
+
+    internal async Task<RetryPass> RetryFailedAsync(CancellationToken cancellationToken)
     {
-        var configured = _distributor.Servers.Select(s => s.Name).ToHashSet();
-        var dropped = _distributor.Retries.Drop(e => !configured.Contains(e.Server));
-        if (dropped > 0)
-            _logger.LogWarning("Dropped {Count} retry pair(s) for targets no longer configured", dropped);
+        var servers = _distributor.Servers.ToDictionary(s => s.Name);
+        var dropped = new List<RetryQueue.Entry>();
+
+        var gone = _distributor.Retries.Drop(e => !servers.ContainsKey(e.Server));
+        if (gone.Count > 0)
+            _logger.LogWarning("Dropped {Count} retry pair(s) for targets no longer configured", gone.Count);
+        dropped.AddRange(gone);
+
+        // A path its target no longer accepts can never land there; the server filter drops it
+        // before sending, so without this it would be retried for ever.
+        var filtered = _distributor.Retries.Drop(e =>
+            !servers[e.Server].Accepts(e.Path) || !PatternMatcher.MatchesWatchPatterns(e.Path, _settings.WatchPatterns));
+        if (filtered.Count > 0)
+            _logger.LogWarning("Dropped {Count} retry pair(s) whose path is now filtered out for that target", filtered.Count);
+        dropped.AddRange(filtered);
 
         // A pair a later event has overtaken (the local file now calls for the other operation)
         // is dropped: that event owns the path.
         var overtaken = _distributor.Retries.Drop(e =>
             File.Exists(Path.Combine(_settings.WatchDirectory, e.Path)) != (e.Operation == FileOperation.Upload));
-        if (overtaken > 0)
-            _logger.LogInformation("Dropped {Count} retry pair(s) a later change has overtaken", overtaken);
+        if (overtaken.Count > 0)
+            _logger.LogInformation("Dropped {Count} retry pair(s) a later change has overtaken", overtaken.Count);
+        dropped.AddRange(overtaken);
+
+        var droppedAfterAlert = dropped.Where(e => e.Alerted).Select(e => e.ToPair()).ToList();
 
         var pending = _distributor.Retries.All();
-        if (pending.Count == 0)
-            return;
-
-        _logger.LogInformation("Retrying {Count} failed (target, path) pair(s)", pending.Count);
-
-        var events = pending.Select(e => e.Path).Distinct().Select(path => new FileChangeEvent
+        DistributionResult? result = null;
+        if (pending.Count > 0)
         {
-            FullPath = Path.Combine(_settings.WatchDirectory, path),
-            RelativePath = path,
-            // A retried delete must still read as a delete when the file is still gone.
-            ChangeType = pending.Any(e => e.Path == path && e.Operation == FileOperation.Delete)
-                ? WatcherChangeTypes.Deleted
-                : WatcherChangeTypes.Changed
-        }).ToList();
+            _logger.LogInformation("Retrying {Count} failed (target, path) pair(s)", pending.Count);
 
-        // Only the pairs that failed, and only while the local file still calls for the same operation.
-        var result = await _distributor.DistributeAsync(events, cancellationToken, new DistributeOptions
+            var events = pending.Select(e => e.Path).Distinct().Select(path => new FileChangeEvent
+            {
+                FullPath = Path.Combine(_settings.WatchDirectory, path),
+                RelativePath = path,
+                // A retried delete must still read as a delete when the file is still gone.
+                ChangeType = pending.Any(e => e.Path == path && e.Operation == FileOperation.Delete)
+                    ? WatcherChangeTypes.Deleted
+                    : WatcherChangeTypes.Changed
+            }).ToList();
+
+            // Only the pairs that failed, and only while the local file still calls for the same operation.
+            result = await _distributor.DistributeAsync(events, cancellationToken, new DistributeOptions
+            {
+                Kind = "retry",
+                HoldDeletes = false,
+                Include = (server, f) => _distributor.Retries.Contains(server.Name, f.RelativePath, f.Operation)
+            });
+        }
+
+        // Every pass is in the ledger and the journal; Discord hears only about state changes.
+        await _discord.NotifyRetryStateAsync(
+            result?.RetryFirstFailures ?? new List<RetryPair>(),
+            result?.RetryRecovered ?? new List<RetryPair>(),
+            droppedAfterAlert, Math.Max(1, _settings.RetryIntervalMinutes), cancellationToken);
+
+        return new RetryPass(result, droppedAfterAlert);
+    }
+
+    /// <summary>
+    /// Sends what each `--resend` request names, whether or not the targets already hold it. The
+    /// request file is removed only after its batch, so a restart mid-send repeats it.
+    /// </summary>
+    internal async Task<int> ProcessResendRequestsAsync(CancellationToken cancellationToken)
+    {
+        var handled = 0;
+        foreach (var file in ResendCommand.Pending(_distributor.StateDirectory).Where(f => !_resendsDone.Contains(f)))
         {
-            Kind = "retry",
-            HoldDeletes = false,
-            Include = (server, f) => _distributor.Retries.Contains(server.Name, f.RelativePath, f.Operation)
-        });
+            var request = ResendCommand.Read(file);
+            var prefix = request == null ? "" : ResendCommand.Normalize(request.Prefix);
+            if (prefix.Length == 0)
+            {
+                _logger.LogError("Resend request {File} is unreadable or names no prefix; removed", file);
+                TryDelete(file);
+                continue;
+            }
 
-        if (result.Files.Count > 0)
-            await _discord.NotifyDistributionResultAsync(result, cancellationToken);
+            var paths = VerifyCommand.LocalFiles(_settings, prefix);
+            _logger.LogWarning("Resend requested for '{Prefix}': {Count} file(s)", prefix, paths.Count);
+            if (paths.Count > 0)
+            {
+                var events = paths.Select(p => new FileChangeEvent
+                {
+                    FullPath = Path.Combine(_settings.WatchDirectory, p),
+                    RelativePath = p,
+                    ChangeType = WatcherChangeTypes.Changed
+                }).ToList();
+
+                var result = await _distributor.DistributeAsync(events, cancellationToken, new DistributeOptions { Kind = "resend" });
+                await _discord.NotifyDeleteHoldAsync(result.HeldDeletes, result.CancelledHolds, cancellationToken);
+                if (result.Files.Count > 0 || result.SnapshotFailures.Count > 0)
+                    await _discord.NotifyDistributionResultAsync(result, cancellationToken);
+            }
+
+            TryDelete(file);
+            _resendsDone.Add(file);
+            handled++;
+        }
+        return handled;
+    }
+
+    private void TryDelete(string file)
+    {
+        try
+        {
+            File.Delete(file);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogError(ex, "Could not remove resend request {File}; it is skipped until the next restart", file);
+        }
     }
 }
