@@ -348,12 +348,12 @@ tail -f /opt/ktp-file-distributor/logs/distributor-*.log
 ### Automatic Features
 
 - **Watch directory creation**: If the watch directory doesn't exist, it's automatically created
-- **FileSystemWatcher recovery**: If the file watcher encounters an error, it automatically restarts
+- **FileSystemWatcher recovery**: a buffer overflow rebuilds the watcher; any other watcher error (a subdirectory the service cannot read, for one) is logged and alerted, and the watcher keeps running, since a rebuild would only hit the same error. Both mean events may have been lost: `--verify` shows what is missing
 - **File deletion sync**: When files are deleted in the watch directory, they're also deleted on remote servers, after the `DeleteHoldMinutes` hold (10 minutes by default) and a Discord warning; restoring the file inside the hold cancels it. Delete failures are handled exactly like upload failures (since 1.1.4): the file is recorded, the rest of the batch still applies, the batch is retried, and on exhaustion the server is marked failed with the offending paths named. The Discord embed is the signal — before 1.1.4 it reported success for a server still holding the file, which is why this line used to say the opposite.
 - **Rename handling**: Renaming a watched file uploads it under the new name and deletes the old remote copy. Renaming to a non-watched extension deletes the remote copy without re-uploading. Both are destructive remote side effects — a rename in the watch directory removes the old file from every server whose `includePatterns`/`excludePatterns` accept that path.
 - **Remote directory creation**: Remote directories are automatically created as needed during upload
 - **Startup/shutdown notifications**: Discord notifications are sent when the service starts and stops. A stop with changes still inside the debounce window names them, at Warning in the journal and in the shutdown embed: they were not sent, and nothing will send them until they change again or are sent with `--resend`.
-- **Unreachable hosts**: a target connects before it takes one of the `MaxConcurrentUploads` slots, so a host that is down spends its timeouts without blocking the healthy ones. Because batches run one at a time, a down host still makes each batch last until its retries run out (about 96 s with the shipped settings), and every later batch waits behind it.
+- **Unreachable hosts**: a target connects before it takes one of the `MaxConcurrentUploads` slots, so a host that is down spends its timeouts without blocking the healthy ones. Targets are served side by side, so the healthy ones get the batch while a down one is still timing out, and several down hosts cost one wait, not one each. Because batches run one at a time, a down host still makes each batch last until its retries run out (about 94 s with the shipped settings: three 30 s connects and two 2 s pauses), and every later batch waits behind it.
 - **Temp-and-rename uploads differ from the old in-place overwrite**: a remote symlink at the target path is replaced by a regular file (the old upload wrote through it), the new file is owned by the SFTP user, and the SFTP user needs write permission on the destination directory, not just the file. A transfer cut off with the connection leaves `<path>.ktpdist-tmp` behind until the next upload of that path.
 
 ### What editing the watch tree does
@@ -397,15 +397,19 @@ first if the instances might hold newer copies.
 ### Checking the fleet against the tree (`--verify`)
 
 ```bash
-sudo /opt/ktp-file-distributor/KTPFileDistributor --verify [--prefix maps/] [--server "KTP - Atlanta 1"]
+sudo /opt/ktp-file-distributor/KTPFileDistributor --verify --prefix maps/ [--server "KTP - Atlanta 1"]
+sudo /opt/ktp-file-distributor/KTPFileDistributor --verify --server "KTP - Atlanta 1"
+sudo /opt/ktp-file-distributor/KTPFileDistributor --verify --all      # the whole tree on every target
 ```
 
-Reads the same `appsettings.json` and `servers.json` as the service, md5s every watched file in the
+Reads the install directory's `appsettings.json` and `servers.json`, wherever it is run from, md5s every watched file in the
 tree, and compares it with the copy on each enabled target that accepts it: `MISSING`, `SIZE` or
 `MD5`, one `DRIFT` line per pair, then a per-target summary. It only reads, locally and over SFTP;
 it writes nothing, posts nothing, and can run while the service runs. Exit code 0 = no drift,
-2 = drift, 1 = a target could not be checked. A remote md5 means downloading that file, so
-an unscoped run reads the whole tree from every target; use `--prefix` or `--server` to narrow it.
+2 = drift, 1 = a target could not be checked, or nothing was compared (a prefix that matches no
+watched file, or files no target takes). Prefixes are case-sensitive. A remote md5 means downloading
+that file, so an unscoped run reads every map from every instance, including ones hosting a match:
+it is refused unless you pass `--all`. Prefer `--prefix` or `--server`.
 
 ### Directory Structure
 
