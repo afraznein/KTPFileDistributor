@@ -41,7 +41,8 @@ public class DeferredWorkService : BackgroundService
         {
             _logger.LogWarning("{Count} held delete(s) carried over from before the restart", holds.Count);
             await _discord.NotifyDeleteHoldAsync(holds.Select(h => (h.Path, h.DueUtc)).ToList(),
-                Array.Empty<string>(), stoppingToken);
+                Array.Empty<string>(), stoppingToken,
+                holds.Where(h => !_distributor.AnyTargetReceives(h.Path)).Select(h => h.Path).ToList());
         }
         if (_distributor.Retries.Count > 0)
             _logger.LogWarning("{Count} failed (target, path) pair(s) waiting to be retried", _distributor.Retries.Count);
@@ -80,12 +81,17 @@ public class DeferredWorkService : BackgroundService
 
     private TimeSpan RetryInterval => TimeSpan.FromMinutes(Math.Max(1, _settings.RetryIntervalMinutes));
 
-    internal async Task ReleaseDueHoldsAsync(DateTime nowUtc, CancellationToken cancellationToken)
-    {
-        var due = _distributor.Holds.TakeDue(nowUtc);
-        if (due.Count == 0)
-            return;
+    internal sealed record HoldRelease(List<string> Released, List<string> CameBack, List<string> NoTarget);
 
+    internal async Task<HoldRelease> ReleaseDueHoldsAsync(DateTime nowUtc, CancellationToken cancellationToken)
+    {
+        // Left in the store until the batch has recorded its outcome: a restart or failure before
+        // then repeats the release, and a target that missed the delete is in the retry queue.
+        var due = _distributor.Holds.Due(nowUtc);
+        if (due.Count == 0)
+            return new HoldRelease(new(), new(), new());
+
+        var byPath = due.ToDictionary(h => h.Path);
         var events = due.Select(h => new FileChangeEvent
         {
             FullPath = Path.Combine(_settings.WatchDirectory, h.Path),
@@ -94,23 +100,50 @@ public class DeferredWorkService : BackgroundService
             DetectedAt = h.HeldAtUtc
         }).ToList();
 
-        // A file that came back is not uploaded here; its own events do that.
+        // A file that came back is not uploaded here; its own events do that. A hold cancelled and
+        // placed again while this waited for the batch gate is not due yet.
         var result = await _distributor.DistributeAsync(events, cancellationToken, new DistributeOptions
         {
             Kind = "hold-release",
             HoldDeletes = false,
             Include = (_, f) => f.Operation == FileOperation.Delete
+                && byPath.TryGetValue(f.RelativePath, out var h) && _distributor.Holds.IsCurrent(h)
         });
 
-        var cameBack = due.Select(h => h.Path).Except(result.Files.Select(f => f.RelativePath)).ToList();
-        if (cameBack.Count > 0)
+        var current = due.Where(_distributor.Holds.IsCurrent).ToList();
+        IReadOnlyList<DeleteHoldStore.Hold> released;
+        try
         {
-            _logger.LogWarning("Held delete(s) not applied, the file is back: {Paths}", string.Join(", ", cameBack));
-            await _discord.NotifyDeleteHoldAsync(Array.Empty<(string, DateTime)>(), cameBack, cancellationToken);
+            released = _distributor.Holds.Remove(current);
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Removed in memory only; after a restart they are released again, and a delete of a
+            // file already gone is a no-op.
+            released = current;
+            _logger.LogError(ex, "Could not save the delete holds after releasing them");
+        }
+
+        // This batch cancels the hold of a file that is back; one an earlier batch cancelled was
+        // reported there.
+        var sent = result.Files.Select(f => f.RelativePath).ToHashSet(StringComparer.Ordinal);
+        var unsent = released.Select(h => h.Path).Where(p => !sent.Contains(p)).ToList();
+        var cameBack = result.CancelledHolds.Where(byPath.ContainsKey)
+            .Union(unsent.Where(p => File.Exists(Path.Combine(_settings.WatchDirectory, p))))
+            .ToList();
+        var noTarget = unsent.Except(cameBack).Where(p => !_distributor.AnyTargetReceives(p)).ToList();
+
+        if (cameBack.Count > 0)
+            _logger.LogWarning("Held delete(s) not applied, the file is back: {Paths}", string.Join(", ", cameBack));
+        if (noTarget.Count > 0)
+            _logger.LogInformation("Held delete(s) released with nothing sent, no target receives the path: {Paths}",
+                string.Join(", ", noTarget));
+        await _discord.NotifyDeleteHoldAsync(Array.Empty<(string, DateTime)>(), cameBack, cancellationToken, noTarget);
 
         if (result.Files.Count > 0)
             await _discord.NotifyDistributionResultAsync(result, cancellationToken);
+
+        return new HoldRelease(released.Select(h => h.Path).ToList(), cameBack, noTarget);
     }
 
     internal sealed record RetryPass(DistributionResult? Result, List<RetryPair> DroppedAfterAlert);
@@ -207,7 +240,8 @@ public class DeferredWorkService : BackgroundService
                 }).ToList();
 
                 var result = await _distributor.DistributeAsync(events, cancellationToken, new DistributeOptions { Kind = "resend" });
-                await _discord.NotifyDeleteHoldAsync(result.HeldDeletes, result.CancelledHolds, cancellationToken);
+                await _discord.NotifyDeleteHoldAsync(result.HeldDeletes, result.CancelledHolds, cancellationToken,
+                    result.NoTargetHolds);
                 if (result.Files.Count > 0 || result.SnapshotFailures.Count > 0)
                     await _discord.NotifyDistributionResultAsync(result, cancellationToken);
             }

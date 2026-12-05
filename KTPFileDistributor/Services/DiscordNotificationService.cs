@@ -263,15 +263,31 @@ public class DiscordNotificationService
     internal static string ShortMd5(string? md5) =>
         string.IsNullOrEmpty(md5) ? "" : $", md5 {md5[..Math.Min(8, md5.Length)]}";
 
+    /// <param name="noTarget">
+    /// Paths no enabled target receives: held ones (also in <paramref name="held"/>) at hold time,
+    /// released ones at release. Neither deletes anything.
+    /// </param>
     internal static object BuildDeleteHoldEmbed(
-        IReadOnlyList<(string Path, DateTime DueUtc)> held, IReadOnlyList<string> cancelled)
+        IReadOnlyList<(string Path, DateTime DueUtc)> held, IReadOnlyList<string> cancelled,
+        IReadOnlyList<string>? noTarget = null)
     {
+        noTarget ??= Array.Empty<string>();
+        var nowhere = noTarget.ToHashSet(StringComparer.Ordinal);
+        var reaching = held.Where(h => !nowhere.Contains(h.Path)).ToList();
+
         var fields = new List<object>();
-        if (held.Count > 0)
+        if (reaching.Count > 0)
             fields.Add(new
             {
-                name = $"HELD: {held.Count} delete(s) will apply to every server",
-                value = ListWithOverflow(held.Select(h => $"- `{h.Path}` at {h.DueUtc:HH:mm} UTC"), "file"),
+                name = $"HELD: {reaching.Count} delete(s) will apply to every server",
+                value = ListWithOverflow(reaching.Select(h => $"- `{h.Path}` at {h.DueUtc:HH:mm} UTC"), "file"),
+                inline = false
+            });
+        if (noTarget.Count > 0)
+            fields.Add(new
+            {
+                name = $"No target receives this path: {noTarget.Count}, nothing is deleted",
+                value = ListWithOverflow(noTarget.Select(p => $"- `{p}`"), "file"),
                 inline = false
             });
         if (cancelled.Count > 0)
@@ -284,14 +300,16 @@ public class DiscordNotificationService
 
         return new
         {
-            title = held.Count > 0
-                ? "File Distributor: fleet-wide DELETE pending"
-                : "File Distributor: held delete cancelled",
-            description = held.Count > 0
+            title = reaching.Count > 0 ? "File Distributor: fleet-wide DELETE pending"
+                : cancelled.Count > 0 ? "File Distributor: held delete cancelled"
+                : "File Distributor: delete reaches no target",
+            description = reaching.Count > 0
                 ? "These files left the watch tree (a delete or a rename). Put the file back at the same path "
                   + "before the time shown to cancel; otherwise it is deleted from every server that receives it."
-                : null,
-            color = held.Count > 0 ? 15105570 : 3447003, // Orange or Blue
+                : noTarget.Count > 0 && cancelled.Count == 0
+                    ? "Every enabled target filters these paths out, so no server is sent a delete for them."
+                    : null,
+            color = reaching.Count > 0 ? 15105570 : 3447003, // Orange or Blue
             fields = fields.ToArray(),
             timestamp = DateTime.UtcNow.ToString("O")
         };
@@ -299,14 +317,15 @@ public class DiscordNotificationService
 
     public async Task NotifyDeleteHoldAsync(
         IReadOnlyList<(string Path, DateTime DueUtc)> held, IReadOnlyList<string> cancelled,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, IReadOnlyList<string>? noTarget = null)
     {
-        if (!_settings.Enabled || (held.Count == 0 && cancelled.Count == 0))
+        noTarget ??= Array.Empty<string>();
+        if (!_settings.Enabled || (held.Count == 0 && cancelled.Count == 0 && noTarget.Count == 0))
             return;
 
         try
         {
-            await SendMessageAsync(null, new[] { BuildDeleteHoldEmbed(held, cancelled) }, cancellationToken);
+            await SendMessageAsync(null, new[] { BuildDeleteHoldEmbed(held, cancelled, noTarget) }, cancellationToken);
         }
         catch (Exception ex)
         {

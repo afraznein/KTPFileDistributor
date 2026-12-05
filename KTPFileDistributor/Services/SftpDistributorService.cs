@@ -104,6 +104,8 @@ public class SftpDistributorService
         return _baseline.Count;
     }
 
+    public bool AnyTargetReceives(string relativePath) => _servers.Any(s => s.Accepts(relativePath));
+
     private static string BaselineKey(string relativePath) => relativePath.Replace('\\', '/');
 
     /// <summary>
@@ -229,8 +231,15 @@ public class SftpDistributorService
                     _logger.LogError(ex, "Could not save the delete holds; the delete of {File} is held in memory only",
                         file.RelativePath);
                 }
-                _logger.LogWarning("Delete of {File} held until {Due:u}; restore the file to cancel it",
-                    file.RelativePath, held.DueUtc);
+                if (AnyTargetReceives(file.RelativePath))
+                    _logger.LogWarning("Delete of {File} held until {Due:u}; restore the file to cancel it",
+                        file.RelativePath, held.DueUtc);
+                else
+                {
+                    _logger.LogInformation("Delete of {File} held until {Due:u}; no target receives this path, so it deletes nothing",
+                        file.RelativePath, held.DueUtc);
+                    result.NoTargetHolds.Add(held.Path);
+                }
                 result.HeldDeletes.Add((held.Path, held.DueUtc));
             }
             else
