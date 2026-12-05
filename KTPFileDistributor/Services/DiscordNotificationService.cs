@@ -146,7 +146,7 @@ public class DiscordNotificationService
                 title = "File Distributor: watcher error, changes may have been missed",
                 color = 15548997, // Red
                 description =
-                    $"The file watcher failed and was restarted. Changes made around {atUtc:yyyy-MM-dd HH:mm:ss} UTC "
+                    $"The file watcher reported an error. Changes made around {atUtc:yyyy-MM-dd HH:mm:ss} UTC "
                     + "may never have been seen, so those files were not distributed. Send any file copied in "
                     + "around then with --resend <path>.",
                 fields = new[] { new { name = "Error", value = Summarize(message), inline = false } },
