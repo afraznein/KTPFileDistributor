@@ -36,4 +36,20 @@ public class TrackedConfigTests
     {
         Assert.DoesNotContain("*.*", TrackedWatchPatterns());
     }
+
+    [Fact]
+    public void TheUnitCanWriteOnlyItsOwnLogsDirectory()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "KTPFileDistributor", "ktp-file-distributor.service")))
+            dir = dir.Parent;
+        Assert.NotNull(dir);
+
+        var writable = File.ReadAllLines(Path.Combine(dir!.FullName, "KTPFileDistributor", "ktp-file-distributor.service"))
+            .Where(l => l.StartsWith("ReadWritePaths=", StringComparison.Ordinal))
+            .ToList();
+
+        // Every remote write, FastDL included, is done by sshd on the far end of an SFTP session.
+        Assert.Equal(new[] { "ReadWritePaths=/opt/ktp-file-distributor/logs" }, writable);
+    }
 }

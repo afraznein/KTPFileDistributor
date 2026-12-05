@@ -39,7 +39,8 @@ Output goes to `publish/` folder.
 Files are deployed to `/opt/ktp-file-distributor/` on the data server (<DATA_SERVER_IP>).
 
 The service runs as **`ftpuser`**, not `dod` (no `dod` user exists there). The unit makes everything
-but its private `/tmp` read-only except `/opt/ktp-file-distributor/logs` and `/var/www/fastdl` (the localhost FastDL target).
+but its private `/tmp` read-only except `/opt/ktp-file-distributor/logs`. The localhost FastDL target is
+written over SFTP, so by `sshd`, outside the sandbox.
 The state files (`push-ledger.jsonl`, `retry-queue.json`, `delete-holds.json`, `last-sent.json`, and
 `resend-request-*.json` while a `--resend` is pending) default to `logs/`;
 `StateDirectory` moves them, and a path inside the watch tree is refused.
@@ -66,14 +67,16 @@ The backup is the only rollback copy: nothing else keeps the outgoing binary. Re
 
 ### Fresh Install
 1. Upload the `publish/` folder itself to `/tmp/ktp-file-distributor/publish/` on data server
-2. SSH in and run it from the PARENT directory — `install.sh` copies `./publish/*` relative to
-   the working directory, so running it from inside `publish/` fails:
+2. SSH in and run it, from the parent directory as below or from inside `publish/` (it finds the
+   files from either):
 ```bash
 cd /tmp/ktp-file-distributor
 chmod +x publish/install.sh
 sudo ./publish/install.sh
 ```
    It refuses to run if `ftpuser` does not exist, and leaves an existing watch tree's owner alone.
+   Over an existing install it refuses unless given `--reinstall`, and it never replaces an existing
+   `appsettings.json` (the published one holds placeholders).
 3. Edit `/opt/ktp-file-distributor/appsettings.json` and `/opt/ktp-file-distributor/servers.json` with actual values
 
 ## Configuration Files (on data server)

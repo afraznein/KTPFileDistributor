@@ -52,8 +52,9 @@ This creates a `publish` folder with all required files.
 ### Deploying to Linux
 
 1. Copy the `publish` folder itself (not just its contents) to your Linux server.
-2. From the directory that **contains** `publish/`, run the installation script. It copies
-   `./publish/*` relative to the working directory, so running it from inside `publish/` fails.
+2. Run the installation script, either from the directory that contains `publish/` (as below) or
+   from inside `publish/`; it finds the published files from both. It refuses to run over an
+   existing install unless given `--reinstall`, and never replaces an existing `appsettings.json`.
 
 ```bash
 chmod +x publish/install.sh
@@ -62,7 +63,8 @@ sudo ./publish/install.sh
 
 The unit runs as `ftpuser`, as on the data server, and `install.sh` refuses to run if that user
 does not exist. Beyond its private `/tmp`, the unit can write only `/opt/ktp-file-distributor/logs` (where the state files
-live by default) and `/var/www/fastdl` (the localhost FastDL target); the watch tree is read-only to it.
+live by default); the watch tree is read-only to it. The localhost FastDL target is written over SFTP,
+so by `sshd`, which this sandbox does not cover.
 
 ### Configuration
 
