@@ -19,9 +19,8 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=true
+# FastDL is written over SFTP to localhost, so by sshd, not by this process.
 ReadWritePaths=/opt/ktp-file-distributor/logs
-# FastDL is a localhost target, so its docroot is written in place.
-ReadWritePaths=/var/www/fastdl
 # The service only reads the tree it distributes.
 ReadOnlyPaths=/home/dod/distribute
 

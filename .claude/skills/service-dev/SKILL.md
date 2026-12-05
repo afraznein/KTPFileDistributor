@@ -179,7 +179,8 @@ the copies in README/CLAUDE.md are placeholder templates.
    sudo systemctl status ktp-file-distributor
    ```
    Fresh install (new host or full redeploy) uses `install.sh`, run from the
-   directory that contains `publish/` — see `CLAUDE.md` § Fresh Install.
+   directory that contains `publish/` or from inside it — see `CLAUDE.md` § Fresh Install.
+   Over an existing install it needs `--reinstall` and keeps the live `appsettings.json`.
    Seeding a new target with files that already exist: `SYNC_NEW_SERVER.md`.
 4. Post-deploy: `sudo journalctl -u ktp-file-distributor -f` and confirm a
    startup Discord notification lands, then trigger a small test file change
