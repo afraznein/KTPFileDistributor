@@ -33,7 +33,7 @@ live instance, not just one. It runs as `ftpuser`; see `CLAUDE.md` § Deployment
 - Changes still in the debounce window at stop are named in the journal and
   the shutdown embed, but are not sent.
 - After distributing anything fleet-wide through this service, verify with
-  md5 across every instance (or `KTPFileDistributor --verify`) and check
+  md5 across every instance (or `KTPFileDistributor --verify --prefix <path>`) and check
   `find /tmp -maxdepth 1 -name 'core.*' ! -name '*.bt' ! -name '*.reported' -mtime -1`
   on affected hosts — a game-tree `core.*` search always looks clean whether or
   not something crashed, and without the exclusions the crash reporter's
@@ -179,7 +179,8 @@ the copies in README/CLAUDE.md are placeholder templates.
    sudo systemctl status ktp-file-distributor
    ```
    Fresh install (new host or full redeploy) uses `install.sh`, run from the
-   directory that contains `publish/` — see `CLAUDE.md` § Fresh Install.
+   directory that contains `publish/` or from inside it — see `CLAUDE.md` § Fresh Install.
+   Over an existing install it needs `--reinstall` and keeps the live `appsettings.json`.
    Seeding a new target with files that already exist: `SYNC_NEW_SERVER.md`.
 4. Post-deploy: `sudo journalctl -u ktp-file-distributor -f` and confirm a
    startup Discord notification lands, then trigger a small test file change

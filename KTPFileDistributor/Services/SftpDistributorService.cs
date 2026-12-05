@@ -52,10 +52,11 @@ public class SftpDistributorService
         _semaphore = new SemaphoreSlim(_settings.MaxConcurrentUploads);
 
         StateDirectory = ResolveStateDirectory();
+        Action<string> unreadable = msg => _logger.LogError("{Message}", msg);
         Ledger = new PushLedger(Path.Combine(StateDirectory, "push-ledger.jsonl"));
-        Retries = new RetryQueue(Path.Combine(StateDirectory, "retry-queue.json"));
-        Holds = new DeleteHoldStore(Path.Combine(StateDirectory, "delete-holds.json"));
-        LastSent = new LastSentStore(Path.Combine(StateDirectory, "last-sent.json"));
+        Retries = new RetryQueue(Path.Combine(StateDirectory, "retry-queue.json"), unreadable);
+        Holds = new DeleteHoldStore(Path.Combine(StateDirectory, "delete-holds.json"), unreadable);
+        LastSent = new LastSentStore(Path.Combine(StateDirectory, "last-sent.json"), unreadable);
     }
 
     public string StateDirectory { get; }
@@ -173,7 +174,7 @@ public class SftpDistributorService
             }
             finally
             {
-                RecordOutcome(result);
+                RecordOutcome(result, options.Include);
             }
         }
         finally
@@ -193,7 +194,20 @@ public class SftpDistributorService
         {
             if (file.Operation == FileOperation.Upload)
             {
-                if (Holds.Cancel(file.RelativePath))
+                bool cancelled;
+                try
+                {
+                    cancelled = Holds.Cancel(file.RelativePath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Cancel saves only after removing the hold. A restart restores it from disk,
+                    // and a due hold whose file exists is not applied.
+                    cancelled = true;
+                    _logger.LogError(ex, "Could not save the delete holds after cancelling the hold on {File}",
+                        file.RelativePath);
+                }
+                if (cancelled)
                 {
                     _logger.LogWarning("Held delete of {File} cancelled: the file came back", file.RelativePath);
                     result.CancelledHolds.Add(file.RelativePath);
@@ -202,7 +216,19 @@ public class SftpDistributorService
             }
             else if (options.HoldDeletes && _settings.DeleteHoldMinutes > 0)
             {
-                var held = Holds.Add(file.RelativePath, now, hold);
+                DeleteHoldStore.Hold held;
+                try
+                {
+                    held = Holds.Add(file.RelativePath, now, hold);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Add records the hold before saving it, so it is still held, in memory only:
+                    // a restart before it is due forgets it and the file stays on every host.
+                    held = Holds.Get(file.RelativePath)!;
+                    _logger.LogError(ex, "Could not save the delete holds; the delete of {File} is held in memory only",
+                        file.RelativePath);
+                }
                 _logger.LogWarning("Delete of {File} held until {Due:u}; restore the file to cancel it",
                     file.RelativePath, held.DueUtc);
                 result.HeldDeletes.Add((held.Path, held.DueUtc));
@@ -216,7 +242,21 @@ public class SftpDistributorService
         return send;
     }
 
-    private void RecordOutcome(DistributionResult result)
+    /// <summary>
+    /// Each target that would have taken a file the snapshot could not read. A file that is gone
+    /// is not one: no delete was seen, so nothing should be sent for it.
+    /// </summary>
+    private List<(string Server, string Path)> UnsentPairs(
+        DistributionResult result, Func<ServerConfig, FileChangeEvent, bool>? include) =>
+        result.SnapshotFailures
+            .Select(f => f.File)
+            .Where(f => File.Exists(f.FullPath))
+            .SelectMany(f => _servers
+                .Where(s => s.Accepts(f.RelativePath) && (include?.Invoke(s, f) ?? true))
+                .Select(s => (s.Name, f.RelativePath)))
+            .ToList();
+
+    private void RecordOutcome(DistributionResult result, Func<ServerConfig, FileChangeEvent, bool>? include)
     {
         if (result.CompletedAt == default)
             result.CompletedAt = DateTime.UtcNow;
@@ -242,7 +282,7 @@ public class SftpDistributorService
         {
             try
             {
-                var transitions = Retries.Record(result, DateTime.UtcNow);
+                var transitions = Retries.Record(result, DateTime.UtcNow, UnsentPairs(result, include));
                 result.RetryFirstFailures = transitions.FirstFailures;
                 result.RetryRecovered = transitions.Recovered;
             }
@@ -312,9 +352,11 @@ public class SftpDistributorService
             result.Kind, result.Files.Count, result.DeleteCount, _servers.Count);
 
         // A retry or hold release names its targets; the rest are not part of it at all.
+        // SSH.NET's calls block; started inline, each target would finish before the next began.
         var uploadTasks = _servers
             .Where(server => options.Include == null || perServer[server].Count > 0)
-            .Select(server => UploadToServerAsync(server, perServer[server], cancellationToken));
+            .Select(server => Task.Run(() => UploadToServerAsync(server, perServer[server], cancellationToken)))
+            .ToList();
 
         var serverResults = await Task.WhenAll(uploadTasks);
         result.ServerResults = serverResults.ToList();
@@ -384,7 +426,7 @@ public class SftpDistributorService
                 {
                     // Connect before taking an upload slot, so an unreachable host spends its
                     // timeouts without holding a slot the healthy hosts are waiting for.
-                    client.Connect();
+                    await ConnectAsync(client, cancellationToken);
                     _logger.LogDebug("Connected to {Server}", server.Name);
 
                     var failed = new List<string>();
@@ -518,6 +560,11 @@ public class SftpDistributorService
 
         return result;
     }
+
+    // A dedicated thread per connect: a dead host blocks for the whole timeout, and on pool
+    // threads a fleet's worth of those would wait on each other for a thread to run on.
+    private static Task ConnectAsync(SftpClient client, CancellationToken cancellationToken) =>
+        Task.Factory.StartNew(client.Connect, cancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     internal SftpClient CreateSftpClient(ServerConfig server, Action<string> onRejected)
     {

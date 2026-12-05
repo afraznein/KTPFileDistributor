@@ -22,6 +22,13 @@ if ! id "$SERVICE_USER" >/dev/null 2>&1; then
     exit 1
 fi
 
+# Re-running this over a live install is not an update: that is the binary-only procedure in CLAUDE.md.
+if [ -e "$INSTALL_DIR/KTPFileDistributor" ] && [ "${1:-}" != "--reinstall" ]; then
+    echo "$INSTALL_DIR already holds an install. To update it, replace the binary only (CLAUDE.md, Update Procedure)."
+    echo "To run this anyway, pass --reinstall; the existing appsettings.json and servers.json are kept."
+    exit 1
+fi
+
 # Install .NET 8 runtime if not present
 if ! command -v dotnet &> /dev/null; then
     echo "Installing .NET 8 runtime..."
@@ -43,7 +50,14 @@ else
 fi
 [ -f "$SRC_DIR/KTPFileDistributor" ] || { echo "No KTPFileDistributor binary in $SRC_DIR"; exit 1; }
 echo "Copying application files from $SRC_DIR..."
-cp -r "$SRC_DIR"/. "$INSTALL_DIR/"
+# The published appsettings.json carries placeholders; copying it over a configured one would
+# leave the service running with no Discord relay and the default patterns.
+if [ -f "$INSTALL_DIR/appsettings.json" ]; then
+    echo "Keeping the existing appsettings.json"
+    find "$SRC_DIR" -mindepth 1 -maxdepth 1 ! -name appsettings.json -exec cp -r {} "$INSTALL_DIR/" \;
+else
+    cp -r "$SRC_DIR"/. "$INSTALL_DIR/"
+fi
 
 # Create the watch directory only if it is missing. An existing tree keeps its owner:
 # on the data server it is distributor:distributor, and the service user is in that group.
