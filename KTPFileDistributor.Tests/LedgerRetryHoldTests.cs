@@ -76,9 +76,106 @@ public class DeleteHoldTests
         var again = reloaded.Add("a.cfg", t0.AddMinutes(5), TimeSpan.FromMinutes(10));
 
         Assert.Equal(t0.AddMinutes(10), again.DueUtc);
-        Assert.Empty(reloaded.TakeDue(t0.AddMinutes(9)));
-        Assert.Single(reloaded.TakeDue(t0.AddMinutes(10)));
+        Assert.Empty(reloaded.Due(t0.AddMinutes(9)));
+        var due = reloaded.Due(t0.AddMinutes(10));
+        Assert.Single(due);
+        Assert.Equal(1, new DeleteHoldStore(file).Count);
+        Assert.Single(reloaded.Remove(due));
         Assert.Equal(0, new DeleteHoldStore(file).Count);
+    }
+
+    [Fact]
+    public void ReleasingAHoldThatWasPlacedAgainKeepsTheNewOne()
+    {
+        using var tree = new TempTree();
+        var file = Path.Combine(tree.Root, "holds.json");
+        var t0 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var store = new DeleteHoldStore(file);
+        store.Add("a.cfg", t0, TimeSpan.FromMinutes(10));
+        var due = store.Due(t0.AddMinutes(10));
+
+        store.Cancel("a.cfg");
+        store.Add("a.cfg", t0.AddMinutes(10), TimeSpan.FromMinutes(10));
+
+        Assert.False(store.IsCurrent(due[0]));
+        Assert.Empty(store.Remove(due));
+        Assert.Equal(t0.AddMinutes(20), new DeleteHoldStore(file).Get("a.cfg")!.DueUtc);
+    }
+
+    [Fact]
+    public async Task AReleaseInterruptedBeforeItsBatchKeepsTheHoldOnDisk()
+    {
+        using var tree = new TempTree();
+        var d = Distributor(tree, 10, Unreachable);
+        d.Holds.Add("old.cfg", DateTime.UtcNow.AddMinutes(-11), TimeSpan.FromMinutes(10));
+        using var stopping = new CancellationTokenSource();
+        stopping.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => Worker(d, tree).ReleaseDueHoldsAsync(DateTime.UtcNow, stopping.Token));
+
+        Assert.Equal(1, d.Holds.Count);
+        Assert.Equal("old.cfg", Assert.Single(
+            new DeleteHoldStore(Path.Combine(tree.Root, "state", "delete-holds.json")).All()).Path);
+    }
+
+    [Fact]
+    public async Task ADeleteNoTargetReceivesIsHeldAsGoingNowhere()
+    {
+        using var tree = new TempTree();
+        var d = Distributor(tree, 10, Harness.Unreachable("game-1", "server.cfg"));
+
+        var result = await d.DistributeAsync(new[]
+        {
+            tree.Event("server.cfg", WatcherChangeTypes.Deleted),
+            tree.Event("maps/a.bsp", WatcherChangeTypes.Deleted)
+        });
+
+        Assert.Equal(2, result.HeldDeletes.Count);
+        Assert.Equal("server.cfg", Assert.Single(result.NoTargetHolds));
+        Assert.Contains("\"noTargetHolds\":[\"server.cfg\"]", PushLedger.ToLine(result));
+    }
+
+    [Fact]
+    public async Task ADueHoldNoTargetReceivesIsNotReportedAsComingBack()
+    {
+        using var tree = new TempTree();
+        var d = Distributor(tree, 10, Harness.Unreachable("game-1", "server.cfg"));
+        d.Holds.Add("server.cfg", DateTime.UtcNow.AddMinutes(-11), TimeSpan.FromMinutes(10));
+
+        var release = await Worker(d, tree).ReleaseDueHoldsAsync(DateTime.UtcNow, CancellationToken.None);
+
+        Assert.Empty(release.CameBack);
+        Assert.Equal("server.cfg", Assert.Single(release.NoTarget));
+        Assert.Equal(0, d.Holds.Count);
+        Assert.False(File.Exists(d.Ledger.FilePath));
+    }
+
+    private static string? Prop(object o, string name) => o.GetType().GetProperty(name)!.GetValue(o)?.ToString();
+
+    private static IEnumerable<string> FieldNames(object embed) =>
+        ((object[])embed.GetType().GetProperty("fields")!.GetValue(embed)!).Select(f => Prop(f, "name")!);
+
+    [Fact]
+    public void TheHoldEmbedDoesNotCallADeleteThatGoesNowhereFleetWide()
+    {
+        var due = DateTime.UtcNow.AddMinutes(10);
+
+        var mixed = DiscordNotificationService.BuildDeleteHoldEmbed(
+            new[] { ("maps/a.bsp", due), ("server.cfg", due) }, Array.Empty<string>(), new[] { "server.cfg" });
+        Assert.Equal("File Distributor: fleet-wide DELETE pending", Prop(mixed, "title"));
+        Assert.Contains("HELD: 1 delete(s) will apply to every server", FieldNames(mixed));
+        Assert.Contains(FieldNames(mixed), n => n.StartsWith("No target receives this path: 1"));
+
+        var nowhere = DiscordNotificationService.BuildDeleteHoldEmbed(
+            new[] { ("server.cfg", due) }, Array.Empty<string>(), new[] { "server.cfg" });
+        Assert.Equal("File Distributor: delete reaches no target", Prop(nowhere, "title"));
+        Assert.DoesNotContain(FieldNames(nowhere), n => n.StartsWith("HELD"));
+
+        var released = DiscordNotificationService.BuildDeleteHoldEmbed(
+            Array.Empty<(string, DateTime)>(), Array.Empty<string>(), new[] { "server.cfg" });
+        Assert.Equal("File Distributor: delete reaches no target", Prop(released, "title"));
+        Assert.DoesNotContain(FieldNames(released), n => n.Contains("came back"));
     }
 
     private static DeferredWorkService Worker(SftpDistributorService d, TempTree tree) =>
@@ -119,10 +216,14 @@ public class DeleteHoldTests
         tree.Write("old.cfg", "restored");
         d.Holds.Add("old.cfg", DateTime.UtcNow.AddMinutes(-11), TimeSpan.FromMinutes(10));
 
-        await Worker(d, tree).ReleaseDueHoldsAsync(DateTime.UtcNow, CancellationToken.None);
+        var release = await Worker(d, tree).ReleaseDueHoldsAsync(DateTime.UtcNow, CancellationToken.None);
 
+        Assert.Equal("old.cfg", Assert.Single(release.CameBack));
+        Assert.Empty(release.NoTarget);
         Assert.Equal(0, d.Holds.Count);
-        Assert.False(File.Exists(d.Ledger.FilePath));
+        var line = File.ReadAllLines(d.Ledger.FilePath).Single();
+        Assert.Contains("\"files\":[]", line);
+        Assert.Contains("\"cancelledHolds\":[\"old.cfg\"]", line);
     }
 
     [Fact]

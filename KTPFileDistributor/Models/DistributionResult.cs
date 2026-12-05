@@ -54,6 +54,9 @@ public class DistributionResult
     /// <summary>Deletes taken out of this batch and held, with when each will apply.</summary>
     public List<(string Path, DateTime DueUtc)> HeldDeletes { get; set; } = new();
 
+    /// <summary>Held deletes no enabled target receives, so they will delete nothing.</summary>
+    public List<string> NoTargetHolds { get; set; } = new();
+
     /// <summary>Held deletes cancelled because the file came back.</summary>
     public List<string> CancelledHolds { get; set; } = new();
 

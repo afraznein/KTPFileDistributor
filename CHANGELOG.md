@@ -4,6 +4,21 @@ All notable changes to KTP File Distributor will be documented in this file.
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-05
+
+### Fixed
+- **A held delete stays in `delete-holds.json` until its release has been recorded.** It used to be
+  taken out of the file before the release batch ran, and that batch can wait minutes for the batch
+  gate. A restart or failure in between lost the delete with nothing reporting it, and the file stayed
+  on the fleet. The hold is now removed only after the batch's ledger line and retry-queue entries are
+  written; an interrupted release runs again on the next pass or after a restart. A path whose hold was
+  cancelled and placed again meanwhile keeps the new hold and is not deleted early.
+- **A held delete that no target receives is no longer announced as fleet-wide, or reported as "the
+  file came back" at release.** When every enabled target filters a path out (the documented way to
+  stop distributing a per-instance file), the hold embed lists it under "No target receives this path,
+  nothing is deleted", and at release it is reported the same way instead of as a cancelled hold.
+  "Came back" is now decided from whether the file exists. The ledger line carries `noTargetHolds`.
+
 ## [1.3.0] - 2026-12-05
 
 ### Fixed
