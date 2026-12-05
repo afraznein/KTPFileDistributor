@@ -10,11 +10,34 @@ internal static class StateFiles
         WriteIndented = true
     };
 
-    public static T LoadOrDefault<T>(string path, Func<T> empty)
+    /// <summary>
+    /// Reads a state file. One that cannot be read or parsed is moved aside and the state starts
+    /// empty: throwing here would stop the service, and systemd would restart it into the same file.
+    /// </summary>
+    public static T LoadOrDefault<T>(string path, Func<T> empty, Action<string>? onUnreadable = null)
     {
         if (!File.Exists(path))
             return empty();
-        return JsonSerializer.Deserialize<T>(File.ReadAllText(path), Json) ?? empty();
+        try
+        {
+            return JsonSerializer.Deserialize<T>(File.ReadAllText(path), Json) ?? empty();
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            var aside = $"{path}.unreadable-{DateTime.UtcNow:yyyyMMddHHmmss}";
+            string where;
+            try
+            {
+                File.Move(path, aside);
+                where = $"moved to {aside}";
+            }
+            catch (Exception moveEx) when (moveEx is IOException or UnauthorizedAccessException)
+            {
+                where = $"could not be moved aside ({moveEx.Message}) and will be overwritten";
+            }
+            onUnreadable?.Invoke($"State file {path} is unreadable ({ex.Message}); {where}. Starting with it empty.");
+            return empty();
+        }
     }
 
     // Write then rename, so a crash mid-write leaves the previous state rather than a torn file.

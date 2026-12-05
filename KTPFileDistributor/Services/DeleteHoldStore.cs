@@ -17,10 +17,10 @@ public class DeleteHoldStore
     private readonly object _lock = new();
     private readonly Dictionary<string, Hold> _holds;
 
-    public DeleteHoldStore(string file)
+    public DeleteHoldStore(string file, Action<string>? onUnreadable = null)
     {
         _file = file;
-        _holds = StateFiles.LoadOrDefault(file, () => new List<Hold>())
+        _holds = StateFiles.LoadOrDefault(file, () => new List<Hold>(), onUnreadable)
             .GroupBy(h => h.Path)
             .ToDictionary(g => g.Key, g => g.OrderBy(h => h.DueUtc).First());
     }
@@ -28,6 +28,11 @@ public class DeleteHoldStore
     public int Count
     {
         get { lock (_lock) return _holds.Count; }
+    }
+
+    public Hold? Get(string path)
+    {
+        lock (_lock) return _holds.TryGetValue(path, out var h) ? h : null;
     }
 
     public IReadOnlyList<Hold> All()

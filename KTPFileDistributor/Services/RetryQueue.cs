@@ -31,10 +31,10 @@ public class RetryQueue
     private readonly object _lock = new();
     private readonly Dictionary<(string Server, string Path), Entry> _entries;
 
-    public RetryQueue(string file)
+    public RetryQueue(string file, Action<string>? onUnreadable = null)
     {
         _file = file;
-        _entries = StateFiles.LoadOrDefault(file, () => new List<Entry>())
+        _entries = StateFiles.LoadOrDefault(file, () => new List<Entry>(), onUnreadable)
             .GroupBy(e => (e.Server, e.Path))
             .ToDictionary(g => g.Key, g => g.First());
     }
@@ -60,7 +60,11 @@ public class RetryQueue
     /// Only a retry batch reports transitions; every other kind posts its own embed for the whole
     /// batch, so its failures count as alerted.
     /// </summary>
-    public Transitions Record(DistributionResult result, DateTime nowUtc)
+    /// <param name="unsent">
+    /// Uploads no target was given because the file could not be snapshotted; each is a failed pair.
+    /// </param>
+    public Transitions Record(DistributionResult result, DateTime nowUtc,
+        IReadOnlyCollection<(string Server, string Path)>? unsent = null)
     {
         var ops = result.Files.ToDictionary(f => f.RelativePath, f => f.Operation);
         var postsOwnEmbed = result.Kind != "retry";
@@ -69,6 +73,11 @@ public class RetryQueue
         lock (_lock)
         {
             var changed = false;
+            foreach (var (serverName, path) in unsent ?? Array.Empty<(string, string)>())
+            {
+                Fail(serverName, path, FileOperation.Upload);
+                changed = true;
+            }
             foreach (var server in result.ServerResults.Where(s => !s.Skipped))
             {
                 var failed = server.FailedFiles.ToHashSet();
@@ -86,19 +95,7 @@ public class RetryQueue
                         continue;
                     }
 
-                    if (!_entries.TryGetValue(key, out var entry) || entry.Operation != ops[path])
-                    {
-                        entry = new Entry { Server = server.ServerName, Path = path, Operation = ops[path], FirstFailedUtc = nowUtc };
-                        _entries[key] = entry;
-                    }
-                    entry.LastFailedUtc = nowUtc;
-                    entry.Failures++;
-                    if (!entry.Alerted)
-                    {
-                        entry.Alerted = true;
-                        if (!postsOwnEmbed)
-                            firstFailures.Add(entry.ToPair());
-                    }
+                    Fail(server.ServerName, path, ops[path]);
                     changed = true;
                 }
             }
@@ -106,6 +103,24 @@ public class RetryQueue
                 Save();
         }
         return new Transitions(firstFailures, recovered);
+
+        void Fail(string serverName, string path, FileOperation op)
+        {
+            var key = (serverName, path);
+            if (!_entries.TryGetValue(key, out var entry) || entry.Operation != op)
+            {
+                entry = new Entry { Server = serverName, Path = path, Operation = op, FirstFailedUtc = nowUtc };
+                _entries[key] = entry;
+            }
+            entry.LastFailedUtc = nowUtc;
+            entry.Failures++;
+            if (!entry.Alerted)
+            {
+                entry.Alerted = true;
+                if (!postsOwnEmbed)
+                    firstFailures.Add(entry.ToPair());
+            }
+        }
     }
 
     /// <summary>

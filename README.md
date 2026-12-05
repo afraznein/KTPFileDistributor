@@ -346,7 +346,7 @@ tail -f /opt/ktp-file-distributor/logs/distributor-*.log
 ### Automatic Features
 
 - **Watch directory creation**: If the watch directory doesn't exist, it's automatically created
-- **FileSystemWatcher recovery**: If the file watcher encounters an error, it automatically restarts
+- **FileSystemWatcher recovery**: a buffer overflow rebuilds the watcher; any other watcher error (a subdirectory the service cannot read, for one) is logged and alerted, and the watcher keeps running, since a rebuild would only hit the same error. Both mean events may have been lost: `--verify` shows what is missing
 - **File deletion sync**: When files are deleted in the watch directory, they're also deleted on remote servers, after the `DeleteHoldMinutes` hold (10 minutes by default) and a Discord warning; restoring the file inside the hold cancels it. Delete failures are handled exactly like upload failures (since 1.1.4): the file is recorded, the rest of the batch still applies, the batch is retried, and on exhaustion the server is marked failed with the offending paths named. The Discord embed is the signal — before 1.1.4 it reported success for a server still holding the file, which is why this line used to say the opposite.
 - **Rename handling**: Renaming a watched file uploads it under the new name and deletes the old remote copy. Renaming to a non-watched extension deletes the remote copy without re-uploading. Both are destructive remote side effects — a rename in the watch directory removes the old file from every server whose `includePatterns`/`excludePatterns` accept that path.
 - **Remote directory creation**: Remote directories are automatically created as needed during upload
