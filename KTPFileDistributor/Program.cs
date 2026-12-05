@@ -1,7 +1,6 @@
 using KTPFileDistributor.Config;
 using KTPFileDistributor.Models;
 using KTPFileDistributor.Services;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting.Systemd;
 using Serilog;
 
@@ -20,14 +19,8 @@ try
     var resend = ResendCommand.Parse(args);
     if (resend != null)
     {
-        // Read the install dir's appsettings.json, wherever this is run from: the request must land
-        // in the state directory the running service reads.
-        var installConfig = new ConfigurationBuilder()
-            .SetBasePath(AppContext.BaseDirectory)
-            .AddJsonFile("appsettings.json", optional: true)
-            .AddEnvironmentVariables()
-            .Build();
-        var resendSettings = installConfig.GetSection("AppSettings").Get<AppSettings>() ?? new AppSettings();
+        // The request must land in the state directory the running service reads.
+        var resendSettings = AppSettings.LoadFromInstallDirectory(AppContext.BaseDirectory);
         var stateDirectory = new SftpDistributorService(
             Microsoft.Extensions.Logging.Abstractions.NullLogger<SftpDistributorService>.Instance,
             Microsoft.Extensions.Options.Options.Create(resendSettings),
@@ -39,7 +32,7 @@ try
     if (verify != null)
     {
         // Read-only drift check; runs beside the service and never starts the watcher.
-        var verifySettings = builder.Configuration.GetSection("AppSettings").Get<AppSettings>() ?? new AppSettings();
+        var verifySettings = AppSettings.LoadFromInstallDirectory(AppContext.BaseDirectory);
         var verifyServers = ServerConfigLoader.Load(Path.Combine(AppContext.BaseDirectory, "servers.json"));
         using var loggers = new Serilog.Extensions.Logging.SerilogLoggerFactory(Log.Logger);
         return VerifyCommand.Run(verify, verifySettings, verifyServers, loggers, Console.Out);

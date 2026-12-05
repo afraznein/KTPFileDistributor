@@ -20,7 +20,7 @@ public enum DriftKind
 /// </summary>
 public static class VerifyCommand
 {
-    public sealed record Options(string? Prefix, string? Server);
+    public sealed record Options(string? Prefix, string? Server, bool All = false);
 
     public static Options? Parse(string[] args)
     {
@@ -34,7 +34,7 @@ public static class VerifyCommand
             return at >= 0 && at + 1 < args.Length ? args[at + 1] : null;
         }
 
-        return new Options(Value("--prefix"), Value("--server"));
+        return new Options(Value("--prefix"), Value("--server"), args.Contains("--all"));
     }
 
     /// <summary>The watched files under the tree, as watch-relative paths with `/` separators.</summary>
@@ -57,9 +57,18 @@ public static class VerifyCommand
         return string.Equals(localMd5, remoteMd5(), StringComparison.OrdinalIgnoreCase) ? DriftKind.Ok : DriftKind.Md5;
     }
 
-    /// <returns>0 no drift, 2 drift found, 1 a target could not be checked.</returns>
+    /// <returns>0 no drift, 2 drift found, 1 a target could not be checked or nothing was checked.</returns>
     public static int Run(Options options, AppSettings settings, List<ServerConfig> servers, ILoggerFactory loggers, TextWriter output)
     {
+        // Every md5 is a download, so an unscoped run reads every map off every instance,
+        // matches in progress or not.
+        if (options.Prefix == null && options.Server == null && !options.All)
+        {
+            output.WriteLine("Refused: an unscoped run downloads every watched file from every target. "
+                + "Narrow it with --prefix or --server, or pass --all to check everything.");
+            return 1;
+        }
+
         var targets = servers.Where(s => s.Enabled)
             .Where(s => options.Server == null || s.Name.Equals(options.Server, StringComparison.OrdinalIgnoreCase))
             .ToList();
@@ -70,6 +79,14 @@ public static class VerifyCommand
         }
 
         var files = LocalFiles(settings, options.Prefix);
+        if (files.Count == 0)
+        {
+            // A typo'd prefix must not read as a clean fleet.
+            output.WriteLine($"Nothing to verify: no watched file under {settings.WatchDirectory} matches"
+                + (options.Prefix == null ? "." : $" the prefix '{options.Prefix}' (prefixes are case-sensitive)."));
+            return 1;
+        }
+
         var local = files.ToDictionary(p => p, p =>
         {
             var full = Path.Combine(settings.WatchDirectory, p);
@@ -84,9 +101,15 @@ public static class VerifyCommand
 
         var drift = 0;
         var notChecked = 0;
+        var pairsChecked = 0;
         foreach (var server in targets)
         {
             var mine = files.Where(server.Accepts).ToList();
+            if (mine.Count == 0)
+            {
+                output.WriteLine($"{server.Name}: 0 checked, its filter takes none of these files");
+                continue;
+            }
             string? rejected = null;
             try
             {
@@ -111,6 +134,7 @@ public static class VerifyCommand
                     }
                 }
                 client.Disconnect();
+                pairsChecked += mine.Count;
                 output.WriteLine($"{server.Name}: {mine.Count} checked, " +
                     string.Join(", ", counts.OrderBy(kv => kv.Key).Select(kv => $"{kv.Key.ToString().ToLowerInvariant()} {kv.Value}")));
             }
@@ -122,7 +146,12 @@ public static class VerifyCommand
             }
         }
 
-        output.WriteLine($"Done: {drift} drifted pair(s), {notChecked} target(s) not checked.");
+        output.WriteLine($"Done: {pairsChecked} pair(s) checked, {drift} drifted, {notChecked} target(s) not checked.");
+        if (notChecked == 0 && pairsChecked == 0)
+        {
+            output.WriteLine("No target accepts any of those files, so nothing was compared.");
+            return 1;
+        }
         return notChecked > 0 ? 1 : drift > 0 ? 2 : 0;
     }
 }

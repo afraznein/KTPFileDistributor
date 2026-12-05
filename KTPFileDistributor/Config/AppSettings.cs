@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Configuration;
+
 namespace KTPFileDistributor.Config;
 
 /// <summary>
@@ -5,6 +7,19 @@ namespace KTPFileDistributor.Config;
 /// </summary>
 public class AppSettings
 {
+    /// <summary>
+    /// The settings the installed service runs with, whatever the current directory. The host
+    /// builder reads appsettings.json from the current directory, which for a command typed at
+    /// a shell is not the install directory.
+    /// </summary>
+    public static AppSettings LoadFromInstallDirectory(string installDirectory) =>
+        new ConfigurationBuilder()
+            .SetBasePath(installDirectory)
+            .AddJsonFile("appsettings.json", optional: true)
+            .AddEnvironmentVariables()
+            .Build()
+            .GetSection("AppSettings").Get<AppSettings>() ?? new AppSettings();
+
     /// <summary>
     /// Directory to watch for file changes
     /// </summary>
