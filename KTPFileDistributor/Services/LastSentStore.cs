@@ -19,10 +19,10 @@ public class LastSentStore
     private readonly object _lock = new();
     private readonly Dictionary<string, Entry> _entries;
 
-    public LastSentStore(string file)
+    public LastSentStore(string file, Action<string>? onUnreadable = null)
     {
         _file = file;
-        _entries = StateFiles.LoadOrDefault(file, () => new List<Entry>())
+        _entries = StateFiles.LoadOrDefault(file, () => new List<Entry>(), onUnreadable)
             .GroupBy(e => e.Path)
             .ToDictionary(g => g.Key, g => g.Last());
     }

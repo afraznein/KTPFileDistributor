@@ -112,7 +112,9 @@ public class FileWatcherWorker : BackgroundService
         }
     }
 
-    private void SetupFileWatcher()
+    internal FileSystemWatcher? Watcher => _watcher;
+
+    internal void SetupFileWatcher()
     {
         _watcher = new FileSystemWatcher(_settings.WatchDirectory)
         {
@@ -248,7 +250,7 @@ public class FileWatcherWorker : BackgroundService
             GetRelativePath(directory), queued);
     }
 
-    private void OnWatcherError(object sender, ErrorEventArgs e)
+    internal void OnWatcherError(object? sender, ErrorEventArgs e)
     {
         var error = e.GetException();
         _logger.LogError(error, "File watcher error; events in this window may be lost");
@@ -262,7 +264,14 @@ public class FileWatcherWorker : BackgroundService
             _ = _discord.NotifyWatcherErrorAsync(error?.Message ?? "unknown error", at);
         }
 
-        // Try to restart the watcher
+        // Only an overflow leaves the watcher unable to go on. Anything else (a subdirectory it
+        // cannot watch, say) recurs on every rebuild, and each rebuild is another window of lost events.
+        if (error is not InternalBufferOverflowException)
+        {
+            _logger.LogWarning("Watcher kept running; a directory named in that error may not be watched");
+            return;
+        }
+
         try
         {
             _watcher?.Dispose();

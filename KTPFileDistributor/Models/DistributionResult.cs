@@ -44,8 +44,8 @@ public class DistributionResult
     public List<FileChangeEvent> Deferred { get; set; } = new();
 
     /// <summary>
-    /// Files that could not be snapshotted at all (read error, disk full), with the reason.
-    /// Nothing re-queues these, so they must be visible.
+    /// Files that could not be snapshotted at all (read error, disk full), with the reason. One that
+    /// still exists goes to the retry queue for every target that accepts it.
     /// </summary>
     public List<(FileChangeEvent File, string Error)> SnapshotFailures { get; set; } = new();
 
