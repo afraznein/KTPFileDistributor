@@ -33,7 +33,7 @@ live instance, not just one. It runs as `ftpuser`; see `CLAUDE.md` § Deployment
 - Changes still in the debounce window at stop are named in the journal and
   the shutdown embed, but are not sent.
 - After distributing anything fleet-wide through this service, verify with
-  md5 across every instance (or `KTPFileDistributor --verify`) and check
+  md5 across every instance (or `KTPFileDistributor --verify --prefix <path>`) and check
   `find /tmp -maxdepth 1 -name 'core.*' ! -name '*.bt' ! -name '*.reported' -mtime -1`
   on affected hosts — a game-tree `core.*` search always looks clean whether or
   not something crashed, and without the exclusions the crash reporter's

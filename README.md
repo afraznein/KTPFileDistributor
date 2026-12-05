@@ -395,15 +395,19 @@ first if the instances might hold newer copies.
 ### Checking the fleet against the tree (`--verify`)
 
 ```bash
-sudo /opt/ktp-file-distributor/KTPFileDistributor --verify [--prefix maps/] [--server "KTP - Atlanta 1"]
+sudo /opt/ktp-file-distributor/KTPFileDistributor --verify --prefix maps/ [--server "KTP - Atlanta 1"]
+sudo /opt/ktp-file-distributor/KTPFileDistributor --verify --server "KTP - Atlanta 1"
+sudo /opt/ktp-file-distributor/KTPFileDistributor --verify --all      # the whole tree on every target
 ```
 
-Reads the same `appsettings.json` and `servers.json` as the service, md5s every watched file in the
+Reads the install directory's `appsettings.json` and `servers.json`, wherever it is run from, md5s every watched file in the
 tree, and compares it with the copy on each enabled target that accepts it: `MISSING`, `SIZE` or
 `MD5`, one `DRIFT` line per pair, then a per-target summary. It only reads, locally and over SFTP;
 it writes nothing, posts nothing, and can run while the service runs. Exit code 0 = no drift,
-2 = drift, 1 = a target could not be checked. A remote md5 means downloading that file, so
-an unscoped run reads the whole tree from every target; use `--prefix` or `--server` to narrow it.
+2 = drift, 1 = a target could not be checked, or nothing was compared (a prefix that matches no
+watched file, or files no target takes). Prefixes are case-sensitive. A remote md5 means downloading
+that file, so an unscoped run reads every map from every instance, including ones hosting a match:
+it is refused unless you pass `--all`. Prefer `--prefix` or `--server`.
 
 ### Directory Structure
 
