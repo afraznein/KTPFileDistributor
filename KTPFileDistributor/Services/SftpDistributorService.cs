@@ -312,9 +312,11 @@ public class SftpDistributorService
             result.Kind, result.Files.Count, result.DeleteCount, _servers.Count);
 
         // A retry or hold release names its targets; the rest are not part of it at all.
+        // SSH.NET's calls block; started inline, each target would finish before the next began.
         var uploadTasks = _servers
             .Where(server => options.Include == null || perServer[server].Count > 0)
-            .Select(server => UploadToServerAsync(server, perServer[server], cancellationToken));
+            .Select(server => Task.Run(() => UploadToServerAsync(server, perServer[server], cancellationToken)))
+            .ToList();
 
         var serverResults = await Task.WhenAll(uploadTasks);
         result.ServerResults = serverResults.ToList();
@@ -384,7 +386,7 @@ public class SftpDistributorService
                 {
                     // Connect before taking an upload slot, so an unreachable host spends its
                     // timeouts without holding a slot the healthy hosts are waiting for.
-                    client.Connect();
+                    await ConnectAsync(client, cancellationToken);
                     _logger.LogDebug("Connected to {Server}", server.Name);
 
                     var failed = new List<string>();
@@ -518,6 +520,11 @@ public class SftpDistributorService
 
         return result;
     }
+
+    // A dedicated thread per connect: a dead host blocks for the whole timeout, and on pool
+    // threads a fleet's worth of those would wait on each other for a thread to run on.
+    private static Task ConnectAsync(SftpClient client, CancellationToken cancellationToken) =>
+        Task.Factory.StartNew(client.Connect, cancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     internal SftpClient CreateSftpClient(ServerConfig server, Action<string> onRejected)
     {
