@@ -4,7 +4,32 @@ All notable changes to KTP File Distributor will be documented in this file.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-05
+
 ### Fixed
+- **Targets are served side by side.** SSH.NET's connect and upload calls block, so the per-target
+  tasks ran one after another: a batch to 25 targets took 25 transfers end to end, a host that was
+  down held every target listed after it for its whole retry budget, and `MaxConcurrentUploads` did
+  nothing. Each target now starts on its own and connects on a dedicated thread; transfers are still
+  capped by `MaxConcurrentUploads`.
+- **A delete hold that cannot be saved no longer drops the batch.** A failed save of
+  `delete-holds.json` used to throw out of the batch before any upload went out. The hold (or its
+  cancellation) now stands in memory, the error is logged, and the rest of the batch is sent.
+- **An unreadable state file no longer stops the service.** An empty or malformed
+  `retry-queue.json`, `delete-holds.json` or `last-sent.json` threw at startup, and `Restart=always`
+  looped the service into the same file. It is now moved aside as `<file>.unreadable-<utc>`, an error
+  is logged, and that state starts empty.
+- **A file that cannot be snapshotted is retried.** A file the service could not read (a mode-600
+  copy, a full snapshot directory) was reported once and never sent. It now goes into the retry queue
+  for every target that takes it. A file gone without a delete event is still left alone.
+- **A watcher error other than a buffer overflow no longer rebuilds the watcher.** An unreadable
+  subdirectory raised the same error on every rebuild, and each rebuild was another window of lost
+  events. The watcher is now kept; the error is logged and alerted as before.
+- **`--verify` reads the install directory's `appsettings.json` wherever it is run from,** and a run
+  that compares nothing (a prefix matching no watched file, or files no target takes) exits 1 instead
+  of reporting a clean fleet.
+- **Re-running `install.sh` no longer replaces the live `appsettings.json`** with the published one,
+  which carries a placeholder relay and the default patterns.
 - **A `chmod`, `chown` or `touch` no longer re-pushes the file, and a recursive one no longer
   re-pushes the tree.** inotify reports attribute changes as `Changed`, so a `chown -R` on the watch
   tree sent every file to every target, overwriting newer copies on the instances. A `Changed` event
@@ -31,7 +56,7 @@ All notable changes to KTP File Distributor will be documented in this file.
   gate, held-delete rules and host-key pins. An empty prefix and one that matches nothing are refused.
   "Touch it to resend" no longer works for a file the targets already hold; the shutdown and
   watcher-error embeds now point to `--resend`.
-- **The unit file and `install.sh` now match the data server.** The service runs as `ftpuser` (the repo said `dod`, which does not exist there), and the unit grants write access to `/var/www/fastdl`, the localhost FastDL target. `install.sh` refuses to run if the service user is missing and no longer re-owns an existing watch tree.
+- **The unit file and `install.sh` now match the data server.** The service runs as `ftpuser` (the repo said `dod`, which does not exist there), and the unit can write only its `logs/` directory beside its private `/tmp`: FastDL is written over SFTP, by `sshd`. `install.sh` refuses to run if the service user is missing and no longer re-owns an existing watch tree.
 - **Uploads no longer truncate the live remote file.** Each file is written to
   `<path>.ktpdist-tmp` beside the target and renamed over it with the OpenSSH `posix-rename`
   extension; the temp file is removed on failure, and the old file's mode is copied first. A
@@ -81,7 +106,16 @@ All notable changes to KTP File Distributor will be documented in this file.
   on a delete landing promptly, such as the two-pass un-distribute procedure, must wait out the
   hold. `DeleteHoldMinutes: 0` restores the old behaviour.
 - Batches no longer overlap, so a host that is down makes every batch, and every batch queued
-  behind it, wait about 96 s with the shipped retry settings.
+  behind it, wait about 94 s with the shipped retry settings (three 30 s connects, two 2 s pauses).
+  Targets run side by side, so several down hosts cost one such wait, and the healthy ones get the
+  batch meanwhile.
+- **`--verify` with neither `--prefix` nor `--server` is refused unless given `--all`.** Each remote
+  md5 is a full download, so an unscoped run reads every map off every instance.
+- **`install.sh` refuses to run over an existing install unless given `--reinstall`.** Updates stay
+  binary-only.
+- **The unit no longer grants write access to `/var/www/fastdl`.** Before installing it, check that
+  the live `appsettings.json` puts neither `StateDirectory` nor `SnapshotDirectory` under that path;
+  after the restart, confirm one FastDL push lands. Takes effect only when the unit is reinstalled.
 - Temp-and-rename replaces a remote symlink at the target with a regular file, leaves the new
   file owned by the SFTP user, and needs write permission on the destination directory. Check
   the targets for symlinks and directory permissions before deploying.
