@@ -25,7 +25,8 @@ public class AppSettings
     public int DebounceDelayMs { get; set; } = 5000;
 
     /// <summary>
-    /// Maximum concurrent SFTP connections
+    /// Most targets transferring at once. Connecting is not limited, so a host that is down
+    /// waits out its timeout without holding a slot.
     /// </summary>
     public int MaxConcurrentUploads { get; set; } = 5;
 
