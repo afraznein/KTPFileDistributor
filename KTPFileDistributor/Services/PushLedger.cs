@@ -30,6 +30,7 @@ public class PushLedger
             size = f.Operation == FileOperation.Delete ? (long?)null : f.FileSize
         }),
         heldDeletes = result.HeldDeletes.Select(h => new { path = h.Path, dueUtc = h.DueUtc }),
+        noTargetHolds = result.NoTargetHolds,
         cancelledHolds = result.CancelledHolds,
         deferred = result.Deferred.Select(f => f.RelativePath),
         snapshotFailures = result.SnapshotFailures.Select(f => new { path = f.File.RelativePath, error = f.Error }),

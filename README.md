@@ -113,7 +113,7 @@ The settings after `ConnectionTimeoutSeconds` can be left out; the values shown 
 | `StateDirectory` | Where `push-ledger.jsonl`, `retry-queue.json`, `delete-holds.json`, `last-sent.json` and pending `--resend` requests live. Empty = the install dir's `logs/`, which the unit already makes writable. A path inside the watch tree is refused (it would be distributed). |
 | `PushLedgerEnabled` | Append one JSON line per batch to `push-ledger.jsonl`: time, kind (`change`, `retry`, `hold-release`, `resend`), each path with its operation and the md5 of the exact bytes sent, held and cancelled deletes, and each target's result with the paths that failed there. The embed shows the first 8 hex digits of each md5. |
 | `RetryIntervalMinutes` | Failed (target, path) pairs are kept in `retry-queue.json` and retried this often until they land. Discord hears about a pair once when it first fails (the batch's own red embed, or a "not landing" embed from the retry pass) and once more when it lands or is dropped; the passes in between are silent. That "already alerted" mark is kept in `retry-queue.json`, so a restart does not alert again. Every pass still writes its ledger line and a journal line. A pair is dropped when a later change overtakes it (the local file now calls for the other operation), its target leaves `servers.json`, or the path is now filtered out for that target (`excludePatterns`, `includePatterns`, `WatchPatterns`). `0` turns retries off. |
-| `DeleteHoldMinutes` | Every delete, renames included, is held this long with a Discord warning naming the paths and when they apply. Putting the file back at the same path cancels it. Holds are on disk, so a restart neither loses nor hastens one. `0` applies deletes at once (the pre-hold behaviour). |
+| `DeleteHoldMinutes` | Every delete, renames included, is held this long with a Discord warning naming the paths and when they apply. Putting the file back at the same path cancels it. Holds are on disk, so a restart neither loses nor hastens one, and a hold leaves the file only after its release batch has been recorded (a target that missed the delete is then in the retry queue). `0` applies deletes at once (the pre-hold behaviour). |
 
 `WatchPatterns` is the global gate: a file whose extension isn't listed is dropped before
 it reaches the debouncer. An empty list — the compiled-in default — or the literal `"*.*"`
@@ -371,6 +371,8 @@ Three hazards remain, and they are deliberate:
 
 1. **Removing a file deletes it on every target that accepts it** (after the `DeleteHoldMinutes`
    hold). To un-distribute a per-instance file, fix the instances first, then remove the source.
+   A delete of a path every target filters out is still held, but the warning lists it under
+   "No target receives this path" rather than as fleet-wide, and nothing is sent when it runs out.
 2. **A rename is a delete of the old name**, held 10 minutes like any delete. Renaming `foo.cfg` to
    `foo.cfg.bak` to park it deletes `foo.cfg` fleet-wide. Copy, never move or rename, inside the tree.
 3. **A file ships only on an event, never by enumeration.** A file copied in while the service was
