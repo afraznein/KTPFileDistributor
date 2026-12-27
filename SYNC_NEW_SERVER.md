@@ -103,4 +103,13 @@ rsync -avzn --progress \
 
 1. Add the new server to `/opt/ktp-file-distributor/servers.json`
 2. Restart the service: `sudo systemctl restart ktp-file-distributor`
-3. Future file drops will automatically distribute to all enabled servers
+3. Pin the new target's `hostKeySha256` (the journal logs the fingerprint it was offered on the first connection).
+4. Run `sudo /opt/ktp-file-distributor/KTPFileDistributor --verify --server "<name>"`, then
+   `sudo -u ftpuser /opt/ktp-file-distributor/KTPFileDistributor --resend <path or prefix>` for what it
+   reports missing. FastDL carries no `.cfg` or `.ini`, so expect those. `--resend` sends to every target, not
+   only the new one.
+5. Future file drops will automatically distribute to all enabled servers
+
+**A host rebuilt at the same address under the same name needs step 4 too.** The service still counts it as
+holding everything it was sent before, so re-saving or touching a file does not send it there. A target
+whose host, port or `remoteBasePath` changed is noticed at the restart and counts as holding nothing.

@@ -67,7 +67,8 @@ public static class ResendCommand
     {
         Directory.CreateDirectory(stateDirectory);
         var path = Path.Combine(stateDirectory, $"{FilePrefix}{nowUtc:yyyyMMddHHmmssfff}-{Guid.NewGuid():N}.json");
-        StateFiles.Save(path, new Request { Prefix = Normalize(prefix), RequestedAtUtc = nowUtc });
+        // Often written by root; the service drops a request it cannot read.
+        StateFiles.Save(path, new Request { Prefix = Normalize(prefix), RequestedAtUtc = nowUtc }, readableByAll: true);
         return path;
     }
 

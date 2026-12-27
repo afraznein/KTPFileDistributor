@@ -344,6 +344,11 @@ public class DiscordNotificationService
         static string Line(RetryPair p) =>
             $"- {p.Server}: {(p.Operation == FileOperation.Delete ? "DELETE" : "UPLOAD")} `{p.Path}`";
 
+        // A queue written by an older version can lack the first-failure time.
+        static string LineWithHistory(RetryPair p) => Line(p) + (p.Failures == 0 ? ""
+            : p.FirstFailedUtc == default ? $" (failed {p.Failures}x)"
+            : $" (failed {p.Failures}x since {p.FirstFailedUtc:MM-dd HH:mm} UTC)");
+
         var embeds = new List<object>();
         if (firstFailures.Count > 0)
             embeds.Add(new
@@ -363,12 +368,12 @@ public class DiscordNotificationService
         {
             var fields = new List<object>();
             if (recovered.Count > 0)
-                fields.Add(new { name = $"Landed: {recovered.Count}", value = ListWithOverflow(recovered.Select(Line), "pair"), inline = false });
+                fields.Add(new { name = $"Landed: {recovered.Count}", value = ListWithOverflow(recovered.Select(LineWithHistory), "pair"), inline = false });
             if (dropped.Count > 0)
                 fields.Add(new
                 {
                     name = $"No longer retried: {dropped.Count} (filtered out, overtaken, or target removed)",
-                    value = ListWithOverflow(dropped.Select(Line), "pair"),
+                    value = ListWithOverflow(dropped.Select(LineWithHistory), "pair"),
                     inline = false
                 });
             embeds.Add(new

@@ -70,7 +70,7 @@ public class RetryAlertTests
         var second = q.Record(Batch("retry", Failed("game-1")), t.AddMinutes(5));
         var third = q.Record(Batch("retry", Failed("game-1")), t.AddMinutes(10));
 
-        Assert.Equal(new RetryPair("game-1", "a.wad", FileOperation.Upload), Assert.Single(first.FirstFailures));
+        Assert.Equal(new RetryPair("game-1", "a.wad", FileOperation.Upload, 1, t), Assert.Single(first.FirstFailures));
         Assert.Empty(second.FirstFailures);
         Assert.Empty(third.FirstFailures);
         Assert.Equal(3, q.All().Single().Failures);
@@ -149,8 +149,8 @@ public class RetryAlertTests
         Assert.Single(first.Result!.RetryFirstFailures);
         Assert.Empty(second.Result!.RetryFirstFailures);
         Assert.Equal(1, fresh.Retries.Count);
-        // The ledger keeps a line per attempt; only Discord is deduplicated.
-        Assert.Equal(2, File.ReadAllLines(fresh.Ledger.FilePath).Length);
+        // The second pass repeats the first, so the ledger does not grow while the host stays down.
+        Assert.Single(File.ReadAllLines(fresh.Ledger.FilePath));
     }
 
     [Fact]
@@ -192,6 +192,66 @@ public class RetryAlertTests
     }
 }
 
+public class RetryHistoryTests
+{
+    private static DistributionResult Retry(params ServerUploadResult[] servers) => new()
+    {
+        Kind = "retry",
+        StartedAt = DateTime.UtcNow,
+        CompletedAt = DateTime.UtcNow,
+        Files = new List<FileChangeEvent> { new() { RelativePath = "a.wad", Operation = FileOperation.Upload, Md5 = "aa" } },
+        ServerResults = servers.ToList()
+    };
+
+    private static ServerUploadResult Down(string name, string error = "timed out") =>
+        new() { ServerName = name, Files = new() { "a.wad" }, FailedFiles = new() { "a.wad" }, ErrorMessage = error };
+
+    private static ServerUploadResult Up(string name) => new() { ServerName = name, Success = true, Files = new() { "a.wad" } };
+
+    [Fact]
+    public void TheRecoveryEmbedSaysHowOftenAndSinceWhenThePairFailed()
+    {
+        using var tree = new TempTree();
+        var q = new RetryQueue(Path.Combine(tree.Root, "retry.json"));
+        var since = new DateTime(2026, 5, 4, 3, 2, 0, DateTimeKind.Utc);
+        q.Record(Retry(Down("game-1")), since);
+        q.Record(Retry(Down("game-1")), since.AddMinutes(5));
+        var recovered = q.Record(Retry(Up("game-1")), since.AddMinutes(10)).Recovered;
+
+        var embeds = DiscordNotificationService.BuildRetryStateEmbeds(
+            Array.Empty<RetryPair>(), recovered, Array.Empty<RetryPair>(), 5);
+
+        Assert.Contains("(failed 2x since 05-04 03:02 UTC)", System.Text.Json.JsonSerializer.Serialize(embeds));
+    }
+
+    [Fact]
+    public void OnlyAnIdenticalRetryFailureIsLeftOutOfTheLedger()
+    {
+        using var tree = new TempTree();
+        var ledger = new PushLedger(Path.Combine(tree.Root, "ledger.jsonl"));
+        int Lines() => File.ReadAllLines(ledger.FilePath).Length;
+
+        ledger.Append(Retry(Down("game-1"), Down("game-2")));
+        ledger.Append(Retry(Down("game-1"), Down("game-2")));
+        Assert.Equal(1, Lines());
+
+        ledger.Append(Retry(Down("game-1"), Down("game-2", "no route")));
+        Assert.Equal(2, Lines());
+        ledger.Append(Retry(Down("game-1"), Up("game-2")));
+        Assert.Equal(3, Lines());
+        ledger.Append(Retry(Down("game-1")));
+        Assert.Equal(4, Lines());
+
+        var change = Retry(Down("game-1"));
+        change.Kind = "change";
+        ledger.Append(change);
+        ledger.Append(change);
+        Assert.Equal(6, Lines());
+        ledger.Append(Retry(Down("game-1")));
+        Assert.Equal(7, Lines());
+    }
+}
+
 public class AttributeChangeTests
 {
     private static string Md5(TempTree tree, string relative) => BatchSnapshot.Md5Hex(Path.Combine(tree.Watch, relative));
@@ -209,7 +269,8 @@ public class AttributeChangeTests
         Assert.Empty(result.Files);
         Assert.Empty(result.ServerResults);
         Assert.Equal("discord.ini", Assert.Single(result.Unchanged));
-        Assert.False(File.Exists(d.Ledger.FilePath));
+        Assert.Contains("\"unchanged\":[\"discord.ini\"]", File.ReadAllLines(d.Ledger.FilePath).Single());
+        Assert.Equal(0, d.Retries.Count);
     }
 
     [Fact]

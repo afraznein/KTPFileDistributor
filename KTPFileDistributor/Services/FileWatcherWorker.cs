@@ -290,9 +290,12 @@ public class FileWatcherWorker : BackgroundService
 
         try
         {
-            var result = await _distributor.DistributeAsync(changes, cancellationToken);
-            await _discord.NotifyDeleteHoldAsync(result.HeldDeletes, result.CancelledHolds, cancellationToken,
-                result.NoTargetHolds);
+            var result = await _distributor.DistributeAsync(changes, cancellationToken, new DistributeOptions
+            {
+                SkipUnchanged = true,
+                AnnounceHolds = r => _discord.NotifyDeleteHoldAsync(r.HeldDeletes, r.CancelledHolds, cancellationToken,
+                    r.NoTargetHolds)
+            });
 
             if (result.Files.Count == 0 && result.SnapshotFailures.Count == 0)
             {

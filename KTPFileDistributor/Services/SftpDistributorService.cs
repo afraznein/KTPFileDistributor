@@ -26,6 +26,12 @@ public sealed class DistributeOptions
 
     /// <summary>Further narrows what each server is given, after its own filter.</summary>
     public Func<ServerConfig, FileChangeEvent, bool>? Include { get; init; }
+
+    /// <summary>
+    /// Posts the warning for deletes this batch held or cancelled. Started before anything is sent:
+    /// a slow batch would otherwise use up the time people have to put the file back.
+    /// </summary>
+    public Func<DistributionResult, Task>? AnnounceHolds { get; init; }
 }
 
 /// <summary>
@@ -38,7 +44,7 @@ public class SftpDistributorService
     private readonly List<ServerConfig> _servers;
     private readonly SemaphoreSlim _semaphore;
     private readonly SemaphoreSlim _batchGate = new(1, 1);
-    private readonly ConcurrentDictionary<string, byte> _unpinnedLogged = new();
+    private readonly SftpClientFactory _clients;
     private readonly ConcurrentDictionary<string, (long Size, DateTime LastWriteUtc)> _baseline = new();
 
     public SftpDistributorService(
@@ -50,13 +56,32 @@ public class SftpDistributorService
         _settings = settings.Value;
         _servers = servers.Value.Where(s => s.Enabled).ToList();
         _semaphore = new SemaphoreSlim(_settings.MaxConcurrentUploads);
+        _clients = new SftpClientFactory(logger, _settings);
 
-        StateDirectory = ResolveStateDirectory();
+        StateDirectory = Services.StateDirectory.Resolve(_settings, msg => _logger.LogError("{Message}", msg));
         Action<string> unreadable = msg => _logger.LogError("{Message}", msg);
         Ledger = new PushLedger(Path.Combine(StateDirectory, "push-ledger.jsonl"));
         Retries = new RetryQueue(Path.Combine(StateDirectory, "retry-queue.json"), unreadable);
         Holds = new DeleteHoldStore(Path.Combine(StateDirectory, "delete-holds.json"), unreadable);
         LastSent = new LastSentStore(Path.Combine(StateDirectory, "last-sent.json"), unreadable);
+        ForgetMovedTargets(servers.Value, unreadable);
+    }
+
+    private void ForgetMovedTargets(IReadOnlyList<ServerConfig> configured, Action<string> onUnreadable)
+    {
+        try
+        {
+            // Disabled targets too: one can come back enabled at another address.
+            var moved = LastSent.ForgetMovedTargets(
+                Path.Combine(StateDirectory, "target-addresses.json"), configured, onUnreadable);
+            if (moved.Count > 0)
+                _logger.LogWarning("Target(s) now at another host, port or base path; what they hold is unknown until files are sent again: {Targets}",
+                    string.Join(", ", moved));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogError(ex, "Could not save the target addresses; they are compared again at the next start");
+        }
     }
 
     public string StateDirectory { get; }
@@ -65,21 +90,6 @@ public class SftpDistributorService
     public DeleteHoldStore Holds { get; }
     public LastSentStore LastSent { get; }
     public IReadOnlyList<ServerConfig> Servers => _servers;
-
-    private string ResolveStateDirectory()
-    {
-        var fallback = Path.Combine(AppContext.BaseDirectory, "logs");
-        if (string.IsNullOrWhiteSpace(_settings.StateDirectory))
-            return fallback;
-        if (BatchSnapshot.IsUnder(_settings.StateDirectory, _settings.WatchDirectory))
-        {
-            // Anything written under the watch tree is distributed to every host.
-            _logger.LogError("StateDirectory {Dir} is inside the watch tree; using {Fallback}",
-                _settings.StateDirectory, fallback);
-            return fallback;
-        }
-        return _settings.StateDirectory;
-    }
 
     /// <summary>
     /// Records each watched file's size and mtime before the watcher starts. A path no target has
@@ -152,6 +162,7 @@ public class SftpDistributorService
         // One batch at a time: overlapping batches let an older batch's replayed delete
         // land after a newer upload of the same path.
         await _batchGate.WaitAsync(cancellationToken);
+        var announcement = Task.CompletedTask;
         try
         {
             var result = new DistributionResult { StartedAt = DateTime.UtcNow, Kind = options.Kind };
@@ -170,6 +181,8 @@ public class SftpDistributorService
                     && (cancelled.Contains(f.RelativePath) || !AlreadyOn(server, f));
             }
 
+            // Awaited only once the gate is free, so an unreachable relay delays neither this batch nor the next.
+            announcement = AnnounceAsync(options, result);
             try
             {
                 return await SendAsync(result, options, include, cancellationToken);
@@ -182,6 +195,21 @@ public class SftpDistributorService
         finally
         {
             _batchGate.Release();
+            await announcement;
+        }
+    }
+
+    private async Task AnnounceAsync(DistributeOptions options, DistributionResult result)
+    {
+        if (options.AnnounceHolds == null || (result.HeldDeletes.Count == 0 && result.CancelledHolds.Count == 0))
+            return;
+        try
+        {
+            await options.AnnounceHolds(result);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Could not announce the held deletes");
         }
     }
 
@@ -271,7 +299,7 @@ public class SftpDistributorService
             result.CompletedAt = DateTime.UtcNow;
 
         var happened = result.Files.Count > 0 || result.HeldDeletes.Count > 0 || result.CancelledHolds.Count > 0
-            || result.SnapshotFailures.Count > 0;
+            || result.SnapshotFailures.Count > 0 || result.Unchanged.Count > 0;
         if (!happened)
             return;
 
@@ -336,7 +364,7 @@ public class SftpDistributorService
             {
                 result.Unchanged = unchanged.Select(f => f.RelativePath).ToList();
                 result.Files = result.Files.Except(unchanged).ToList();
-                _logger.LogInformation("Attribute change only, every target already holds these bytes; not sent: {Paths}",
+                _logger.LogInformation("Not sent, no byte change since the last send or since the service started (--resend sends anyway): {Paths}",
                     string.Join(", ", result.Unchanged));
             }
         }
@@ -413,7 +441,7 @@ public class SftpDistributorService
             SftpClient client;
             try
             {
-                client = CreateSftpClient(server, fp => rejectedHostKey = fp);
+                client = _clients.Create(server, fp => rejectedHostKey = fp);
             }
             catch (Exception ex)
             {
@@ -574,60 +602,6 @@ public class SftpDistributorService
     // threads a fleet's worth of those would wait on each other for a thread to run on.
     private static Task ConnectAsync(SftpClient client, CancellationToken cancellationToken) =>
         Task.Factory.StartNew(client.Connect, cancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-
-    internal SftpClient CreateSftpClient(ServerConfig server, Action<string> onRejected)
-    {
-        ConnectionInfo connectionInfo;
-
-        if (!string.IsNullOrEmpty(server.PrivateKeyPath))
-        {
-            // Key-based authentication
-            var keyFile = string.IsNullOrEmpty(server.PrivateKeyPassphrase)
-                ? new PrivateKeyFile(server.PrivateKeyPath)
-                : new PrivateKeyFile(server.PrivateKeyPath, server.PrivateKeyPassphrase);
-
-            connectionInfo = new ConnectionInfo(
-                server.Host,
-                server.Port,
-                server.Username,
-                new PrivateKeyAuthenticationMethod(server.Username, keyFile));
-        }
-        else
-        {
-            // Password authentication
-            connectionInfo = new ConnectionInfo(
-                server.Host,
-                server.Port,
-                server.Username,
-                new PasswordAuthenticationMethod(server.Username, server.Password ?? ""));
-        }
-
-        connectionInfo.Timeout = TimeSpan.FromSeconds(_settings.ConnectionTimeoutSeconds);
-
-        var client = new SftpClient(connectionInfo);
-        client.HostKeyReceived += (_, e) =>
-        {
-            var offered = e.FingerPrintSHA256;
-            switch (HostKeyPolicy.Decide(server.HostKeySha256, offered, _settings.RequireHostKeys))
-            {
-                case HostKeyDecision.Match:
-                    e.CanTrust = true;
-                    break;
-                case HostKeyDecision.Unpinned:
-                    e.CanTrust = true;
-                    if (_unpinnedLogged.TryAdd(server.Name, 0))
-                        _logger.LogWarning(
-                            "{Server} has no hostKeySha256; accepting SHA256:{Offered}. Pin it in servers.json.",
-                            server.Name, offered);
-                    break;
-                default:
-                    e.CanTrust = false;
-                    onRejected(offered);
-                    break;
-            }
-        };
-        return client;
-    }
 
     private async Task UploadFileAsync(SftpClient client, ServerConfig server, FileChangeEvent file)
     {

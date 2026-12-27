@@ -22,7 +22,7 @@ public class RetryQueue
         /// </summary>
         public bool Alerted { get; set; }
 
-        public RetryPair ToPair() => new(Server, Path, Operation);
+        public RetryPair ToPair() => new(Server, Path, Operation, Failures, FirstFailedUtc);
     }
 
     public sealed record Transitions(List<RetryPair> FirstFailures, List<RetryPair> Recovered);

@@ -110,9 +110,9 @@ The settings after `ConnectionTimeoutSeconds` can be left out; the values shown 
 | `EnumerateNewDirectories` | When a directory is created in or moved into the watch tree from outside, queue the matching files already in it. inotify reports only the directory, so with this off a moved-in directory distributes nothing. A directory **renamed inside** the tree is not enumerated (renaming to park it would otherwise push a duplicate tree everywhere) and nothing is deleted for it: its files stay on every host under the old path, and the new path is not sent. Copy files; don't move or rename directories. |
 | `SnapshotDirectory` | Where each batch's private copy of its files goes (empty = system temp, which is private under the unit's `PrivateTmp`). A setting inside the watch tree is refused and falls back to temp. |
 | `RequireHostKeys` | Refuse any target without `hostKeySha256`. Off by default; each unpinned target logs the fingerprint it was offered, once per process. |
-| `StateDirectory` | Where `push-ledger.jsonl`, `retry-queue.json`, `delete-holds.json`, `last-sent.json` and pending `--resend` requests live. Empty = the install dir's `logs/`, which the unit already makes writable. A path inside the watch tree is refused (it would be distributed). |
-| `PushLedgerEnabled` | Append one JSON line per batch to `push-ledger.jsonl`: time, kind (`change`, `retry`, `hold-release`, `resend`), each path with its operation and the md5 of the exact bytes sent, held and cancelled deletes, and each target's result with the paths that failed there. The embed shows the first 8 hex digits of each md5. |
-| `RetryIntervalMinutes` | Failed (target, path) pairs are kept in `retry-queue.json` and retried this often until they land. Discord hears about a pair once when it first fails (the batch's own red embed, or a "not landing" embed from the retry pass) and once more when it lands or is dropped; the passes in between are silent. That "already alerted" mark is kept in `retry-queue.json`, so a restart does not alert again. Every pass still writes its ledger line and a journal line. A pair is dropped when a later change overtakes it (the local file now calls for the other operation), its target leaves `servers.json`, or the path is now filtered out for that target (`excludePatterns`, `includePatterns`, `WatchPatterns`). `0` turns retries off. |
+| `StateDirectory` | Where `push-ledger.jsonl`, `retry-queue.json`, `delete-holds.json`, `last-sent.json`, `target-addresses.json`, `distributor.lock` and pending `--resend` requests live. The service must be able to write here: it takes the lock before it starts, and does not start without it. Empty = the install dir's `logs/`, which the unit already makes writable. A path inside the watch tree is refused (it would be distributed). |
+| `PushLedgerEnabled` | Append one JSON line per batch to `push-ledger.jsonl`: time, kind (`change`, `retry`, `hold-release`, `resend`), each path with its operation and the md5 of the exact bytes sent, held and cancelled deletes, `unchanged` paths (a change event that was not sent because the bytes had not changed), and each target's result with the paths that failed there. The embed shows the first 8 hex digits of each md5. |
+| `RetryIntervalMinutes` | Failed (target, path) pairs are kept in `retry-queue.json` and retried this often until they land. Discord hears about a pair once when it first fails (the batch's own red embed, or a "not landing" embed from the retry pass) and once more when it lands or is dropped; the passes in between are silent. That "already alerted" mark is kept in `retry-queue.json`, so a restart does not alert again. That embed says how often the pair failed and since when. Every pass writes a journal line; the ledger gets one too, unless the pass landed nothing and repeats the ledger's last line. A pair is dropped when a later change overtakes it (the local file now calls for the other operation), its target leaves `servers.json`, or the path is now filtered out for that target (`excludePatterns`, `includePatterns`, `WatchPatterns`). `0` turns retries off. |
 | `DeleteHoldMinutes` | Every delete, renames included, is held this long with a Discord warning naming the paths and when they apply. Putting the file back at the same path cancels it. Holds are on disk, so a restart neither loses nor hastens one, and a hold leaves the file only after its release batch has been recorded (a target that missed the delete is then in the retry queue). `0` applies deletes at once (the pre-hold behaviour). |
 
 `WatchPatterns` is the global gate: a file whose extension isn't listed is dropped before
@@ -362,10 +362,15 @@ Only bytes go out. A `chmod`, `chown` or `touch` that leaves a file's bytes alon
 even recursively over the whole tree. inotify reports those as changes, so before this the service
 re-pushed every file a recursive `chown` touched, overwriting newer copies on the instances. Now a
 change event is skipped for each target already holding those exact bytes: the md5 each target last
-confirmed is kept in `last-sent.json`, and a file no target has confirmed since this version started
+confirmed is kept in `last-sent.json` (a target whose host, port or `remoteBasePath` changes in
+`servers.json` counts as holding nothing), and a file no target has confirmed since this version started
 is judged by the size and mtime it had when the service started. One case still sends: a `touch` of
 a file no target has confirmed since this version was installed moves its mtime, so it goes out. A file that
 cancels a held delete, a new file, and a rename always go out. To send a file on purpose, use `--resend`.
+
+A skipped change posts nothing to Discord. The journal names the paths, and the ledger line lists them
+under `unchanged`. It says only that the bytes have not changed since they were last sent, not that every
+target still holds them: `--verify` answers that.
 
 Three hazards remain, and they are deliberate:
 
@@ -393,8 +398,19 @@ batch (kind `resend`), so the same `WatchPatterns`, per-target `includePatterns`
 batch gate, held-delete rules and host-key pins apply, and the result posts to Discord. It reads the
 install directory's `appsettings.json` wherever it is run from. An empty argument is refused (no
 whole-tree resend), and so is one that matches nothing. Run it as the service user so the request
-file is the service's to remove. This is a fleet-wide deploy of those paths: run `--verify --prefix`
+file is the service's to remove. To cancel a queued resend, delete the `resend-request-*.json` it names
+before the service picks it up. This is a fleet-wide deploy of those paths: run `--verify --prefix`
 first if the instances might hold newer copies.
+
+### Other arguments, and a second copy
+
+With no arguments the program runs the service; that is what the unit does. `--version` and `--help`
+print and exit. Anything else (a typo, an option without its value, a .NET configuration switch such as
+`--environment`) prints the usage and exits 64 without starting anything. Configuration comes from
+`appsettings.json` and environment variables only.
+
+A second service on the same `StateDirectory` logs "another distributor is running" and exits 75. The
+lock is released when the process ends, even if it is killed, so `distributor.lock` never needs deleting.
 
 ### Checking the fleet against the tree (`--verify`)
 
@@ -407,7 +423,7 @@ sudo /opt/ktp-file-distributor/KTPFileDistributor --verify --all      # the whol
 Reads the install directory's `appsettings.json` and `servers.json`, wherever it is run from, md5s every watched file in the
 tree, and compares it with the copy on each enabled target that accepts it: `MISSING`, `SIZE` or
 `MD5`, one `DRIFT` line per pair, then a per-target summary. It only reads, locally and over SFTP;
-it writes nothing, posts nothing, and can run while the service runs. Exit code 0 = no drift,
+it writes nothing, opens none of the service's state files, posts nothing, and can run while the service runs. Exit code 0 = no drift,
 2 = drift, 1 = a target could not be checked, or nothing was compared (a prefix that matches no
 watched file, or files no target takes). Prefixes are case-sensitive. A remote md5 means downloading
 that file, so an unscoped run reads every map from every instance, including ones hosting a match:

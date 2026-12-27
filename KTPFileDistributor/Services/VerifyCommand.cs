@@ -2,7 +2,6 @@ using System.Security.Cryptography;
 using KTPFileDistributor.Config;
 using KTPFileDistributor.Models;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace KTPFileDistributor.Services;
 
@@ -94,10 +93,7 @@ public static class VerifyCommand
         });
         output.WriteLine($"Verifying {files.Count} file(s) against {targets.Count} target(s). Read-only.");
 
-        var distributor = new SftpDistributorService(
-            loggers.CreateLogger<SftpDistributorService>(),
-            Microsoft.Extensions.Options.Options.Create(settings),
-            Microsoft.Extensions.Options.Options.Create(targets));
+        var clients = new SftpClientFactory(loggers.CreateLogger<SftpClientFactory>(), settings);
 
         var drift = 0;
         var notChecked = 0;
@@ -113,7 +109,7 @@ public static class VerifyCommand
             string? rejected = null;
             try
             {
-                using var client = distributor.CreateSftpClient(server, fp => rejected = fp);
+                using var client = clients.Create(server, fp => rejected = fp);
                 client.Connect();
                 var counts = new Dictionary<DriftKind, int>();
                 foreach (var path in mine)

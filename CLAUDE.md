@@ -41,7 +41,8 @@ Files are deployed to `/opt/ktp-file-distributor/` on the data server (<DATA_SER
 The service runs as **`ftpuser`**, not `dod` (no `dod` user exists there). The unit makes everything
 but its private `/tmp` read-only except `/opt/ktp-file-distributor/logs`. The localhost FastDL target is
 written over SFTP, so by `sshd`, outside the sandbox.
-The state files (`push-ledger.jsonl`, `retry-queue.json`, `delete-holds.json`, `last-sent.json`, and
+The state files (`push-ledger.jsonl`, `retry-queue.json`, `delete-holds.json`, `last-sent.json`,
+`target-addresses.json`, `distributor.lock`, and
 `resend-request-*.json` while a `--resend` is pending) default to `logs/`;
 `StateDirectory` moves them, and a path inside the watch tree is refused.
 

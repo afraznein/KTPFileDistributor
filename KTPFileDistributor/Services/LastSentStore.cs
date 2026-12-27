@@ -32,6 +32,47 @@ public class LastSentStore
         get { lock (_lock) return _entries.Count; }
     }
 
+    /// <summary>
+    /// The record names targets, not addresses. A name that now points at another host, port or
+    /// base path is a different tree, so what it was sent before says nothing about it.
+    /// </summary>
+    /// <remarks>
+    /// With no address file yet (an upgrade) the present addresses are taken as the ones the record
+    /// was made at. Kept beside the record, so an older binary still reads it after a rollback.
+    /// </remarks>
+    /// <returns>The names forgotten.</returns>
+    public IReadOnlyList<string> ForgetMovedTargets(
+        string addressFile, IEnumerable<ServerConfig> configured, Action<string>? onUnreadable = null)
+    {
+        lock (_lock)
+        {
+            var known = StateFiles.LoadOrDefault(addressFile, () => new Dictionary<string, string>(), onUnreadable);
+            var addresses = new Dictionary<string, string>(known);
+            foreach (var server in configured)
+                addresses[server.Name] = AddressOf(server);
+
+            var firstRun = known.Count == 0;
+            var moved = addresses
+                .Where(kv => !firstRun && (!known.TryGetValue(kv.Key, out var before) || before != kv.Value))
+                .Select(kv => kv.Key)
+                .Where(name => _entries.Values.Any(e => e.Targets.Contains(name)))
+                .ToList();
+
+            // The entry stays even with no target left, so the path is not judged by its startup mtime.
+            foreach (var entry in _entries.Values)
+                entry.Targets.RemoveAll(moved.Contains);
+            // The record first: if this is cut short, the old addresses make the next start repeat it.
+            if (moved.Count > 0)
+                Save();
+            if (addresses.Count != known.Count || addresses.Any(kv => !known.TryGetValue(kv.Key, out var v) || v != kv.Value))
+                StateFiles.Save(addressFile, addresses);
+            return moved;
+        }
+    }
+
+    private static string AddressOf(ServerConfig s) =>
+        $"{s.Host?.Trim().ToLowerInvariant()}:{s.Port}:{s.RemoteBasePath?.TrimEnd('/')}";
+
     /// <summary>True once any target has confirmed some bytes for this path.</summary>
     public bool Knows(string path)
     {
