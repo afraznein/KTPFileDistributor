@@ -66,6 +66,9 @@ sudo systemctl status ktp-file-distributor
 ```
 The backup is the only rollback copy: nothing else keeps the outgoing binary. Record its md5 as the rollback pin.
 
+⛔ **Never run `--version` (or any other probe) on a 1.3.1 or older binary, or on a backup of one: it ignores the
+argument and starts a second distributor.** Identify a binary by `md5sum`.
+
 ### Fresh Install
 1. Upload the `publish/` folder itself to `/tmp/ktp-file-distributor/publish/` on data server
 2. SSH in and run it, from the parent directory as below or from inside `publish/` (it finds the

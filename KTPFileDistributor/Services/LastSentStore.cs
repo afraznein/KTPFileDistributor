@@ -23,8 +23,12 @@ public class LastSentStore
     {
         _file = file;
         _entries = StateFiles.LoadOrDefault(file, () => new List<Entry>(), onUnreadable)
+            .Where(e => e?.Path != null)
             .GroupBy(e => e.Path)
             .ToDictionary(g => g.Key, g => g.Last());
+        // A hand-edited file can hold nulls; every later read of the list relies on there being none.
+        foreach (var entry in _entries.Values)
+            entry.Targets = entry.Targets?.Where(t => t != null).ToList() ?? new();
     }
 
     public int Count

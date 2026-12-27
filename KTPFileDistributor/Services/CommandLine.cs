@@ -34,7 +34,9 @@ public static class CommandLine
                 return $"{arg} is given twice.";
             if (arg is not ("--resend" or "--prefix" or "--server"))
                 continue;
-            if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+            // An empty value, or a bare slash, would match the whole tree.
+            if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal)
+                || args[i + 1].Trim().Trim('/', '\\').Length == 0)
                 return $"{arg} needs a value.";
             i++;
         }

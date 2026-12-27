@@ -193,6 +193,75 @@ public class StateUpgradeTests
     }
 
     [Fact]
+    public async Task AMoveIsStillKnownAfterASecondRestart()
+    {
+        using var tree = new TempTree();
+        var settings = Settings(tree);
+        var change = tree.Write("a.wad", "a");
+        WriteOldLastSent(tree, settings, "a.wad");
+        Harness.Distributor(settings, Servers());
+        var moved = Servers();
+        moved[1].RemoteBasePath = "/srv/new";
+        Harness.Distributor(settings, moved);
+
+        var result = await Harness.Distributor(settings, moved).DistributeAsync(new[] { change });
+
+        Assert.Equal(new[] { "game-2" }, Harness.Given(result));
+    }
+
+    [Fact]
+    public async Task TheSameAddressWrittenDifferentlyIsNotAMove()
+    {
+        using var tree = new TempTree();
+        var settings = Settings(tree);
+        var change = tree.Write("a.wad", "a");
+        WriteOldLastSent(tree, settings, "a.wad");
+        var before = Servers();
+        before[0].Host = "LocalHost";
+        before[1].RemoteBasePath = "/srv/dod/";
+        Harness.Distributor(settings, before);
+
+        var after = Servers();
+        after[0].Host = " localhost";
+        after[1].RemoteBasePath = "/srv/dod";
+
+        Assert.Empty((await Harness.Distributor(settings, after).DistributeAsync(new[] { change })).ServerResults);
+    }
+
+    // The md5 is that of the content sent below, so the recorded targets are read, not replaced.
+    [Theory]
+    [InlineData("""[{"path":"a.wad","md5":"0cc175b9c0f1b6a831c399e269772661","targets":null}]""")]
+    [InlineData("""[null,{"path":null},{"path":"a.wad","md5":"0cc175b9c0f1b6a831c399e269772661","targets":[null]}]""")]
+    public async Task NullsInTheLastSentFileDoNotStopDistribution(string json)
+    {
+        using var tree = new TempTree();
+        var settings = Settings(tree);
+        WriteState(settings, "last-sent.json", json);
+
+        var result = await Harness.Distributor(settings, Servers()).DistributeAsync(new[] { tree.Write("a.wad", "a") });
+
+        Assert.Equal(Targets, Harness.Given(result));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAddressFileItCannotUseDoesNotStopDistribution(bool cannotSave)
+    {
+        using var tree = new TempTree();
+        var settings = Settings(tree);
+        var file = Path.Combine(settings.StateDirectory, "target-addresses.json");
+        if (cannotSave)
+            Directory.CreateDirectory(Path.Combine(file, "in the way"));
+        else
+            File.WriteAllText(file, "[]");
+
+        var result = await Harness.Distributor(settings, Servers()).DistributeAsync(new[] { tree.Write("a.wad", "a") });
+
+        Assert.Equal(Targets, Harness.Given(result));
+    }
+
+    [Fact]
     public void ANamelessEntryDoesNotStopTheStart()
     {
         using var tree = new TempTree();

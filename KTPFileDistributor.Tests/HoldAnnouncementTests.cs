@@ -14,15 +14,15 @@ public class HoldAnnouncementTests
     private sealed class Relay : HttpMessageHandler
     {
         public TaskCompletionSource HoldPosted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public System.Collections.Concurrent.ConcurrentQueue<string> Bodies { get; } = new();
         public TaskCompletionSource ResultPosted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public TimeSpan Delay { get; init; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var body = await request.Content!.ReadAsStringAsync(ct);
+            Bodies.Enqueue(body);
             if (body.Contains("DELETE pending")) HoldPosted.TrySetResult();
             if (body.Contains("File Distribution")) ResultPosted.TrySetResult();
-            await Task.Delay(Delay, ct);
             return new HttpResponseMessage(HttpStatusCode.OK);
         }
     }
@@ -65,6 +65,26 @@ public class HoldAnnouncementTests
             await worker.StopAsync(CancellationToken.None);
             silent.Stop();
         }
+    }
+
+    [Fact]
+    public async Task AResendThatCancelsAHeldDeleteSaysSo()
+    {
+        using var tree = new TempTree();
+        var settings = Harness.Settings(tree);
+        var d = Harness.Distributor(settings, Harness.Unreachable("game-1"));
+        tree.Write("a.wad", "back");
+        d.Holds.Add("a.wad", DateTime.UtcNow, TimeSpan.FromMinutes(10));
+        ResendCommand.Write(settings.StateDirectory, "a.wad", DateTime.UtcNow);
+        var relay = new Relay();
+        var worker = new DeferredWorkService(NullLogger<DeferredWorkService>.Instance, Options.Create(settings), d,
+            new DiscordNotificationService(NullLogger<DiscordNotificationService>.Instance,
+                Options.Create(new DiscordSettings { RelayUrl = "http://relay.invalid/", ChannelId = "1", AuthSecret = "x" }),
+                new HttpClient(relay)));
+
+        await worker.ProcessResendRequestsAsync(CancellationToken.None);
+
+        Assert.Single(relay.Bodies, b => b.Contains("held delete cancelled"));
     }
 
     [Fact]

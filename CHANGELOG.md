@@ -11,10 +11,16 @@ All notable changes to KTP File Distributor will be documented in this file.
   and `--verify` used to fall through to the service, so a typo or a `--version` probe started a second
   watcher beside the real one. It now prints the usage and exits 64 before anything is built. That includes
   .NET configuration switches (`--environment`, `--AppSettings:...`); use `appsettings.json` or environment
-  variables. `--version` and `--help` exist.
+  variables. An empty option value is refused too: `--verify --prefix ""` read the whole tree. `--version` and
+  `--help` exist.
 - **A second service refuses to start.** The service holds `distributor.lock` in `StateDirectory` for its
-  lifetime and exits 75 when it cannot take it. A `StateDirectory` the service cannot write to now stops
-  it at startup instead of failing on every save.
+  lifetime and exits 75 when it cannot take it. The lock is taken before the host is built. A `StateDirectory`
+  where the lock file cannot be created or opened stops it at startup.
+- **The service reads its configuration from the install directory**, not from the directory it was started in.
+  The unit starts it in the install directory, so nothing changes there; a copy started from a shell used to
+  miss the configured `StateDirectory`, and with it the lock.
+- **A null in `last-sent.json`, or any fault in the target-address check, no longer stops the service.** It is
+  logged and distribution goes on.
 - **The delete warning goes out before the rest of the batch.** It used to be posted after every upload in
   the batch had finished, so a host that was down used up part of the hold it announces.
 - **A target moved under the same name is no longer treated as holding what the old one held.**

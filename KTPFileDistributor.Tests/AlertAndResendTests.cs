@@ -249,6 +249,12 @@ public class RetryHistoryTests
         Assert.Equal(6, Lines());
         ledger.Append(Retry(Down("game-1")));
         Assert.Equal(7, Lines());
+
+        // The same failure, but this pass also cancelled a held delete, which nothing else records.
+        var cancelling = Retry(Down("game-1"));
+        cancelling.CancelledHolds.Add("a.wad");
+        ledger.Append(cancelling);
+        Assert.Equal(8, Lines());
     }
 }
 

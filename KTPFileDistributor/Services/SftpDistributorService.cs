@@ -78,9 +78,10 @@ public class SftpDistributorService
                 _logger.LogWarning("Target(s) now at another host, port or base path; what they hold is unknown until files are sent again: {Targets}",
                     string.Join(", ", moved));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex)
         {
-            _logger.LogError(ex, "Could not save the target addresses; they are compared again at the next start");
+            // Bookkeeping only: no fault here is worth not distributing.
+            _logger.LogError(ex, "Could not check or save the target addresses; they are compared again at the next start");
         }
     }
 

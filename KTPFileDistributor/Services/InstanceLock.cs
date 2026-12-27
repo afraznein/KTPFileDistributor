@@ -20,6 +20,7 @@ public sealed class InstanceLock : IDisposable
         {
             Directory.CreateDirectory(stateDirectory);
             // Read access is enough to lock, so a file another user's run left behind still works.
+            // It follows that a lock taken does not prove the directory is writable.
             var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Read, FileShare.None);
             StateFiles.TryMakeReadable(path);
             reason = null;

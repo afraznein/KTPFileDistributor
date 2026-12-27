@@ -90,6 +90,10 @@ public class CommandLineTests
     [InlineData(false, "--prefix", "maps/")]
     [InlineData(false, "--help", "--verify")]
     [InlineData(false, "")]
+    [InlineData(false, "--verify", "--prefix", "")]
+    [InlineData(false, "--verify", "--prefix", " ")]
+    [InlineData(false, "--verify", "--prefix", "/")]
+    [InlineData(false, "--verify", "--server", "")]
     public void OnlyTheDocumentedFormsAreAccepted(bool accepted, params string[] args) =>
         Assert.Equal(accepted, CommandLine.Error(args) == null);
 
@@ -137,6 +141,101 @@ public class CommandLineTests
         // A killed service leaves the file but not the lock.
         using var after = InstanceLock.TryAcquire(Path.Combine(tree.Root, "state"), out _);
         Assert.NotNull(after);
+    }
+
+    /// <summary>Copies the program to its own install directory, whose settings name a state directory.</summary>
+    private static (ProcessStartInfo FromInstall, ProcessStartInfo FromElsewhere) Installed(TempTree tree)
+    {
+        var source = Path.GetDirectoryName(typeof(VerifyCommand).Assembly.Location)!;
+        var install = Path.Combine(tree.Root, "install");
+        foreach (var file in Directory.GetFiles(source, "*", SearchOption.AllDirectories)
+            .Where(f => !Path.GetRelativePath(source, f).StartsWith("logs")))
+        {
+            var target = Path.Combine(install, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target);
+        }
+        File.WriteAllText(Path.Combine(install, "appsettings.json"), System.Text.Json.JsonSerializer.Serialize(new
+        {
+            AppSettings = new { WatchDirectory = tree.Watch, StateDirectory = Path.Combine(tree.Root, "state") },
+            Discord = new { Enabled = false }
+        }));
+        // Reading this file fails, so a run that treats the current directory as its own shows it.
+        var elsewhere = Path.Combine(tree.Root, "elsewhere");
+        Directory.CreateDirectory(elsewhere);
+        File.WriteAllText(Path.Combine(elsewhere, "appsettings.json"), "{torn");
+
+        ProcessStartInfo From(string directory)
+        {
+            var info = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = directory };
+            info.ArgumentList.Add(Path.Combine(install, "KTPFileDistributor.dll"));
+            return info;
+        }
+        return (From(install), From(elsewhere));
+    }
+
+    private static async Task<bool> Locked(string state)
+    {
+        for (var i = 0; i < 150; i++)
+        {
+            // Look only once the file is there: probing sooner could take the lock from the service.
+            if (File.Exists(Path.Combine(state, InstanceLock.FileName)))
+            {
+                await Task.Delay(1000);
+                using var free = InstanceLock.TryAcquire(state, out _);
+                return free == null;
+            }
+            await Task.Delay(100);
+        }
+        return false;
+    }
+
+    [Fact]
+    public async Task ASecondCopyRunFromAnotherDirectoryIsRefusedBeforeItReadsThatDirectory()
+    {
+        using var tree = new TempTree();
+        var (fromInstall, fromElsewhere) = Installed(tree);
+        using var first = Process.Start(fromInstall)!;
+        _ = first.StandardOutput.ReadToEndAsync();
+        _ = first.StandardError.ReadToEndAsync();
+        try
+        {
+            Assert.True(await Locked(Path.Combine(tree.Root, "state")));
+
+            var second = await Run(fromElsewhere);
+
+            Assert.Equal(CommandLine.AlreadyRunningExit, second.Exit);
+            Assert.False(first.HasExited);
+        }
+        finally
+        {
+            first.Kill(entireProcessTree: true);
+            await first.WaitForExitAsync();
+        }
+    }
+
+    [Fact]
+    public async Task RunFromAnotherDirectoryItUsesTheInstalledSettings()
+    {
+        using var tree = new TempTree();
+        var (_, fromElsewhere) = Installed(tree);
+        using var only = Process.Start(fromElsewhere)!;
+        var output = only.StandardOutput.ReadToEndAsync();
+        _ = only.StandardError.ReadToEndAsync();
+        try
+        {
+            Assert.True(await Locked(Path.Combine(tree.Root, "state")));
+            await Task.Delay(1000);
+            Assert.False(only.HasExited);
+        }
+        finally
+        {
+            if (!only.HasExited)
+                only.Kill(entireProcessTree: true);
+            await only.WaitForExitAsync();
+        }
+        Assert.Contains($"Watch directory: {tree.Watch}", await output);
+        Assert.False(Directory.Exists(Path.Combine(tree.Root, "elsewhere", "logs")));
     }
 
     [Fact]

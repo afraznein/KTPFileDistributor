@@ -52,16 +52,22 @@ try
 
     Log.Information("Starting KTP File Distributor...");
 
-    var builder = Host.CreateApplicationBuilder(args);
-
-    // Taken before any state file is opened, and held until the process ends.
-    var lockSettings = builder.Configuration.GetSection("AppSettings").Get<AppSettings>() ?? new AppSettings();
+    // Taken before any state file is opened, and held until the process ends. Before the builder too:
+    // that watches its content root, so a copy refused here must not have got that far.
+    var lockSettings = AppSettings.LoadFromInstallDirectory(AppContext.BaseDirectory);
     using var instanceLock = InstanceLock.TryAcquire(StateDirectory.Resolve(lockSettings), out var lockRefused);
     if (instanceLock == null)
     {
         Log.Fatal("Not starting: {Reason}", lockRefused);
         return CommandLine.AlreadyRunningExit;
     }
+
+    // The default content root is the current directory, which for a run from a shell can be anything.
+    var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
+    {
+        Args = args,
+        ContentRootPath = AppContext.BaseDirectory
+    });
 
     // Configure Serilog from configuration
     builder.Services.AddSerilog((services, lc) => lc
