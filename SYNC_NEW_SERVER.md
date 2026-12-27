@@ -112,4 +112,6 @@ rsync -avzn --progress \
 
 **A host rebuilt at the same address under the same name needs step 4 too.** The service still counts it as
 holding everything it was sent before, so re-saving or touching a file does not send it there. A target
-whose host, port or `remoteBasePath` changed is noticed at the restart and counts as holding nothing.
+whose host, port or `remoteBasePath` changed is noticed at the restart and counts as holding nothing. That is a
+text comparison: writing the same host as a name instead of an address counts as a change too, and the next
+`chown` or `touch` then sends those files to it again.

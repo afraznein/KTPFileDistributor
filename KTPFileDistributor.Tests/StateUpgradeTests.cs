@@ -148,6 +148,62 @@ public class StateUpgradeTests
     }
 
     [Fact]
+    public async Task ATargetAddedDuringARollbackIsNotForgottenByTheNextUpgrade()
+    {
+        using var tree = new TempTree();
+        var settings = Settings(tree);
+        var change = tree.Write("a.wad", "a");
+        Harness.Distributor(settings, Servers()[0]);
+        // The older binary recorded sends to game-2 without touching the address file.
+        WriteOldLastSent(tree, settings, "a.wad");
+
+        Assert.Empty((await Harness.Distributor(settings, Servers()).DistributeAsync(new[] { change })).ServerResults);
+    }
+
+    [Fact]
+    public async Task ATargetMissingFromTheConfigAtTheUpgradeIsNotTrustedWhenItReturns()
+    {
+        using var tree = new TempTree();
+        var settings = Settings(tree);
+        var change = tree.Write("a.wad", "a");
+        WriteOldLastSent(tree, settings, "a.wad");
+        Harness.Distributor(settings, Servers()[0]);
+
+        var result = await Harness.Distributor(settings, Servers()).DistributeAsync(new[] { change });
+
+        Assert.Equal(new[] { "game-2" }, Harness.Given(result));
+    }
+
+    [Fact]
+    public async Task ADisabledEntryKeptUnderTheSameNameDoesNotHideAMove()
+    {
+        using var tree = new TempTree();
+        var settings = Settings(tree);
+        var change = tree.Write("a.wad", "a");
+        WriteOldLastSent(tree, settings, "a.wad");
+        Harness.Distributor(settings, Servers());
+
+        var old = Harness.Unreachable("game-2");
+        old.Enabled = false;
+        var moved = Harness.Unreachable("game-2");
+        moved.RemoteBasePath = "/srv/new";
+        var result = await Harness.Distributor(settings, Servers()[0], moved, old).DistributeAsync(new[] { change });
+
+        Assert.Equal(new[] { "game-2" }, Harness.Given(result));
+    }
+
+    [Fact]
+    public void ANamelessEntryDoesNotStopTheStart()
+    {
+        using var tree = new TempTree();
+        var nameless = Harness.Unreachable("x");
+        nameless.Name = null!;
+        nameless.Enabled = false;
+
+        Assert.Single(Harness.Distributor(Settings(tree), Servers()[0], nameless).Servers);
+    }
+
+    [Fact]
     public void TheLastSentFileKeepsTheOldFormatSoARollbackCanReadIt()
     {
         using var tree = new TempTree();

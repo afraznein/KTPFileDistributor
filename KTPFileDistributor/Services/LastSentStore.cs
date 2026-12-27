@@ -37,8 +37,8 @@ public class LastSentStore
     /// base path is a different tree, so what it was sent before says nothing about it.
     /// </summary>
     /// <remarks>
-    /// With no address file yet (an upgrade) the present addresses are taken as the ones the record
-    /// was made at. Kept beside the record, so an older binary still reads it after a rollback.
+    /// A target with no address on file (an upgrade, or one added while an older binary ran) is taken
+    /// to be where the record was made. Kept beside the record, so an older binary still reads it after a rollback.
     /// </remarks>
     /// <returns>The names forgotten.</returns>
     public IReadOnlyList<string> ForgetMovedTargets(
@@ -48,12 +48,15 @@ public class LastSentStore
         {
             var known = StateFiles.LoadOrDefault(addressFile, () => new Dictionary<string, string>(), onUnreadable);
             var addresses = new Dictionary<string, string>(known);
-            foreach (var server in configured)
+            // Enabled entries last, so a disabled one kept under the same name does not hide a move.
+            foreach (var server in configured.Where(s => s.Name != null).OrderBy(s => s.Enabled))
                 addresses[server.Name] = AddressOf(server);
+            // Recorded but not configured: its address is unknown, so any address it returns with is a move.
+            foreach (var name in _entries.Values.SelectMany(e => e.Targets))
+                addresses.TryAdd(name, "");
 
-            var firstRun = known.Count == 0;
             var moved = addresses
-                .Where(kv => !firstRun && (!known.TryGetValue(kv.Key, out var before) || before != kv.Value))
+                .Where(kv => known.TryGetValue(kv.Key, out var before) && before != kv.Value)
                 .Select(kv => kv.Key)
                 .Where(name => _entries.Values.Any(e => e.Targets.Contains(name)))
                 .ToList();

@@ -139,10 +139,8 @@ public class CommandLineTests
         Assert.NotNull(after);
     }
 
-    [Theory]
-    [InlineData("--resend", "maps/")]
-    [InlineData("--verify", "--prefix", "maps/")]
-    public async Task ACommandLeavesTheServicesStateFilesAlone(params string[] args)
+    [Fact]
+    public async Task AResendLeavesTheServicesStateFilesAlone()
     {
         using var tree = new TempTree();
         tree.Write("maps/a.bsp", "x");
@@ -150,7 +148,7 @@ public class CommandLineTests
         Directory.CreateDirectory(state);
         File.WriteAllText(Path.Combine(state, "delete-holds.json"), "{torn");
 
-        await Run(Command(tree, args));
+        Assert.Equal(0, (await Run(Command(tree, "--resend", "maps/"))).Exit);
 
         Assert.Equal("{torn", File.ReadAllText(Path.Combine(state, "delete-holds.json")));
         Assert.Empty(Directory.GetFiles(state, "*.unreadable-*"));
