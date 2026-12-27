@@ -1,8 +1,28 @@
+using System.Reflection;
 using KTPFileDistributor.Config;
 using KTPFileDistributor.Models;
 using KTPFileDistributor.Services;
 using Microsoft.Extensions.Hosting.Systemd;
 using Serilog;
+
+// Before anything is built or logged: only an empty command line may start the service.
+var usageError = CommandLine.Error(args);
+if (usageError != null)
+{
+    Console.Error.WriteLine(usageError);
+    Console.Error.WriteLine(CommandLine.Usage);
+    return CommandLine.UsageExit;
+}
+if (args is ["--help"])
+{
+    Console.WriteLine(CommandLine.Usage);
+    return 0;
+}
+if (args is ["--version"])
+{
+    Console.WriteLine(typeof(CommandLine).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
+    return 0;
+}
 
 // Configure Serilog early for startup logging
 Log.Logger = new LoggerConfiguration()
@@ -12,20 +32,12 @@ Log.Logger = new LoggerConfiguration()
 
 try
 {
-    Log.Information("Starting KTP File Distributor...");
-
-    var builder = Host.CreateApplicationBuilder(args);
-
     var resend = ResendCommand.Parse(args);
     if (resend != null)
     {
         // The request must land in the state directory the running service reads.
         var resendSettings = AppSettings.LoadFromInstallDirectory(AppContext.BaseDirectory);
-        var stateDirectory = new SftpDistributorService(
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<SftpDistributorService>.Instance,
-            Microsoft.Extensions.Options.Options.Create(resendSettings),
-            Microsoft.Extensions.Options.Options.Create(new List<ServerConfig>())).StateDirectory;
-        return ResendCommand.Run(resend, resendSettings, stateDirectory, Console.Out, DateTime.UtcNow);
+        return ResendCommand.Run(resend, resendSettings, StateDirectory.Resolve(resendSettings), Console.Out, DateTime.UtcNow);
     }
 
     var verify = VerifyCommand.Parse(args);
@@ -37,6 +49,25 @@ try
         using var loggers = new Serilog.Extensions.Logging.SerilogLoggerFactory(Log.Logger);
         return VerifyCommand.Run(verify, verifySettings, verifyServers, loggers, Console.Out);
     }
+
+    Log.Information("Starting KTP File Distributor...");
+
+    // Taken before any state file is opened, and held until the process ends. Before the builder too:
+    // that watches its content root, so a copy refused here must not have got that far.
+    var lockSettings = AppSettings.LoadFromInstallDirectory(AppContext.BaseDirectory);
+    using var instanceLock = InstanceLock.TryAcquire(StateDirectory.Resolve(lockSettings), out var lockRefused);
+    if (instanceLock == null)
+    {
+        Log.Fatal("Not starting: {Reason}", lockRefused);
+        return CommandLine.AlreadyRunningExit;
+    }
+
+    // The default content root is the current directory, which for a run from a shell can be anything.
+    var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
+    {
+        Args = args,
+        ContentRootPath = AppContext.BaseDirectory
+    });
 
     // Configure Serilog from configuration
     builder.Services.AddSerilog((services, lc) => lc

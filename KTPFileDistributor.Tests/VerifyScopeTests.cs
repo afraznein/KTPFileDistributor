@@ -62,6 +62,20 @@ public class VerifyScopeTests
     }
 
     [Fact]
+    public void ARunDoesNotTouchTheServicesStateFiles()
+    {
+        using var tree = new TempTree();
+        tree.Write("maps/a.bsp", "x");
+        var state = Path.Combine(tree.Root, "state");
+        Directory.CreateDirectory(state);
+        File.WriteAllText(Path.Combine(state, "retry-queue.json"), "{torn");
+
+        Run(tree, new VerifyCommand.Options("maps/", null), Unreachable());
+
+        Assert.Equal(new[] { Path.Combine(state, "retry-queue.json") }, Directory.GetFiles(state));
+    }
+
+    [Fact]
     public void APrefixThatMatchesNothingIsNotClean()
     {
         using var tree = new TempTree();

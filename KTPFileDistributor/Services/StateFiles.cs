@@ -41,11 +41,31 @@ internal static class StateFiles
     }
 
     // Write then rename, so a crash mid-write leaves the previous state rather than a torn file.
-    public static void Save<T>(string path, T value)
+    public static void Save<T>(string path, T value, bool readableByAll = false)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temp = path + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(value, Json));
+        if (readableByAll)
+            TryMakeReadable(temp);
         File.Move(temp, path, overwrite: true);
+    }
+
+    /// <summary>
+    /// Mode 644 whatever the umask, for a file one user writes and another reads. Does nothing
+    /// where the caller does not own the file.
+    /// </summary>
+    public static void TryMakeReadable(string path)
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        try
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite
+                | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 }

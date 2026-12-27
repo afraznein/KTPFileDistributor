@@ -41,7 +41,8 @@ Files are deployed to `/opt/ktp-file-distributor/` on the data server (<DATA_SER
 The service runs as **`ftpuser`**, not `dod` (no `dod` user exists there). The unit makes everything
 but its private `/tmp` read-only except `/opt/ktp-file-distributor/logs`. The localhost FastDL target is
 written over SFTP, so by `sshd`, outside the sandbox.
-The state files (`push-ledger.jsonl`, `retry-queue.json`, `delete-holds.json`, `last-sent.json`, and
+The state files (`push-ledger.jsonl`, `retry-queue.json`, `delete-holds.json`, `last-sent.json`,
+`target-addresses.json`, `distributor.lock`, and
 `resend-request-*.json` while a `--resend` is pending) default to `logs/`;
 `StateDirectory` moves them, and a path inside the watch tree is refused.
 
@@ -64,6 +65,9 @@ sudo systemctl start ktp-file-distributor
 sudo systemctl status ktp-file-distributor
 ```
 The backup is the only rollback copy: nothing else keeps the outgoing binary. Record its md5 as the rollback pin.
+
+⛔ **Never run `--version` (or any other probe) on a 1.3.1 or older binary, or on a backup of one: it ignores the
+argument and starts a second distributor.** Identify a binary by `md5sum`.
 
 ### Fresh Install
 1. Upload the `publish/` folder itself to `/tmp/ktp-file-distributor/publish/` on data server

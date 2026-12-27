@@ -1,7 +1,8 @@
 namespace KTPFileDistributor.Models;
 
-/// <summary>A (target, path) pair in the retry queue.</summary>
-public sealed record RetryPair(string Server, string Path, FileOperation Operation);
+/// <summary>A (target, path) pair in the retry queue, with how often and since when it has failed.</summary>
+public sealed record RetryPair(string Server, string Path, FileOperation Operation,
+    int Failures = 0, DateTime FirstFailedUtc = default);
 
 /// <summary>
 /// Result of distributing a file to a single server
@@ -64,8 +65,8 @@ public class DistributionResult
     public string Kind { get; set; } = "change";
 
     /// <summary>
-    /// Changed events whose bytes every accepting target already holds (a chmod, chown or touch),
-    /// so nothing was sent for them.
+    /// Changed events with no byte change since the last send (or since the service started, for a
+    /// path never sent), so nothing was sent for them. Not a statement of what a target holds now.
     /// </summary>
     public List<string> Unchanged { get; set; } = new();
 

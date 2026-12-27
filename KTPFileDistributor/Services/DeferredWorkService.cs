@@ -201,7 +201,7 @@ public class DeferredWorkService : BackgroundService
             });
         }
 
-        // Every pass is in the ledger and the journal; Discord hears only about state changes.
+        // Every pass is in the journal; Discord hears only about state changes.
         await _discord.NotifyRetryStateAsync(
             result?.RetryFirstFailures ?? new List<RetryPair>(),
             result?.RetryRecovered ?? new List<RetryPair>(),
@@ -239,9 +239,12 @@ public class DeferredWorkService : BackgroundService
                     ChangeType = WatcherChangeTypes.Changed
                 }).ToList();
 
-                var result = await _distributor.DistributeAsync(events, cancellationToken, new DistributeOptions { Kind = "resend" });
-                await _discord.NotifyDeleteHoldAsync(result.HeldDeletes, result.CancelledHolds, cancellationToken,
-                    result.NoTargetHolds);
+                var result = await _distributor.DistributeAsync(events, cancellationToken, new DistributeOptions
+                {
+                    Kind = "resend",
+                    AnnounceHolds = r => _discord.NotifyDeleteHoldAsync(r.HeldDeletes, r.CancelledHolds, cancellationToken,
+                        r.NoTargetHolds)
+                });
                 if (result.Files.Count > 0 || result.SnapshotFailures.Count > 0)
                     await _discord.NotifyDistributionResultAsync(result, cancellationToken);
             }

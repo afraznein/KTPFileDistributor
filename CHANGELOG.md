@@ -4,6 +4,43 @@ All notable changes to KTP File Distributor will be documented in this file.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-27
+
+### Fixed
+- **An argument the program does not know no longer starts a second distributor.** Anything but `--resend`
+  and `--verify` used to fall through to the service, so a typo or a `--version` probe started a second
+  watcher beside the real one. It now prints the usage and exits 64 before anything is built. That includes
+  .NET configuration switches (`--environment`, `--AppSettings:...`); use `appsettings.json` or environment
+  variables. An empty option value is refused too: `--verify --prefix ""` read the whole tree. `--version` and
+  `--help` exist.
+- **A second service refuses to start.** The service holds `distributor.lock` in `StateDirectory` for its
+  lifetime and exits 75 when it cannot take it. The lock is taken before the host is built. A `StateDirectory`
+  where the lock file cannot be created or opened stops it at startup.
+- **The service reads its configuration from the install directory**, not from the directory it was started in.
+  The unit starts it in the install directory, so nothing changes there; a copy started from a shell used to
+  miss the configured `StateDirectory`, and with it the lock.
+- **A null in `last-sent.json`, or any fault in the target-address check, no longer stops the service.** It is
+  logged and distribution goes on.
+- **The delete warning goes out before the rest of the batch.** It used to be posted after every upload in
+  the batch had finished, so a host that was down used up part of the hold it announces.
+- **A target moved under the same name is no longer treated as holding what the old one held.**
+  `target-addresses.json` records each target's host, port and base path; when one changes, its entries in
+  `last-sent.json` are forgotten. Nothing is sent because of it: the next change event for a path sends it.
+  The first start of this version takes the configured addresses as the ones the record was made at, so
+  an upgrade forgets nothing. The formats of `last-sent.json`, `delete-holds.json` and `retry-queue.json` are
+  unchanged, and an older binary ignores the new files.
+- **`--verify` and `--resend` no longer open the running service's state files.** Building the whole
+  distributor to learn one path could move an unreadable state file aside.
+- **A resend request is readable by the service whatever the caller's umask.** One written by root under a
+  tight umask was dropped as unreadable after the operator had been told it was queued.
+
+### Changed
+- **A skipped same-bytes change is in the ledger**, as `unchanged`, and the journal line no longer says that
+  every target holds the bytes. It says they have not changed since the last send or the service start.
+- **A retry pass that repeats the ledger's last line is not written again.** A host that was down
+  added a line every 5 minutes. The journal still has every pass.
+- **The recovered and dropped embeds say how often each pair failed and since when.**
+
 ## [1.3.1] - 2026-12-05
 
 ### Fixed
