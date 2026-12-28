@@ -12,7 +12,9 @@ public static class CommandLine
     public const string Usage = """
         Usage:
           KTPFileDistributor                              run the service (what the systemd unit does)
-          KTPFileDistributor --resend <path or prefix>    ask the running service to send files again
+          KTPFileDistributor --resend <path or prefix> [--dry-run | --yes]
+                                                          ask the running service to send files again;
+                                                          --dry-run only lists them, --yes confirms a large one
           KTPFileDistributor --verify [--prefix <path or prefix>] [--server <name>] [--all]
                                                           report drift, read-only
           KTPFileDistributor --version | --help
@@ -28,7 +30,8 @@ public static class CommandLine
         for (var i = 0; i < args.Length; i++)
         {
             var arg = args[i];
-            if (arg is not ("--resend" or "--verify" or "--prefix" or "--server" or "--all"))
+            if (arg is not ("--resend" or "--verify" or "--prefix" or "--server" or "--all"
+                or "--dry-run" or "--yes"))
                 return $"Unknown argument '{arg}'.";
             if (!seen.Add(arg))
                 return $"{arg} is given twice.";
@@ -42,7 +45,14 @@ public static class CommandLine
         }
 
         if (seen.Contains("--resend"))
-            return seen.Count == 1 ? null : "--resend takes no other option.";
+        {
+            if (seen.Contains("--dry-run") && seen.Contains("--yes"))
+                return "--dry-run and --yes contradict each other.";
+            return seen.IsSubsetOf(new[] { "--resend", "--dry-run", "--yes" })
+                ? null : "--resend takes only --dry-run or --yes.";
+        }
+        if (seen.Contains("--dry-run") || seen.Contains("--yes"))
+            return "--dry-run and --yes only apply to --resend.";
         return seen.Contains("--verify") ? null : "--prefix, --server and --all only apply to --verify.";
     }
 }

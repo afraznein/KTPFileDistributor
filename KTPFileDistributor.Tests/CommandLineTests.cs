@@ -82,6 +82,14 @@ public class CommandLineTests
     [InlineData(true, "--verify", "--prefix", "maps/", "--server", "KTP - Atlanta 1")]
     [InlineData(true, "--verify", "--all")]
     [InlineData(true, "--all", "--verify")]
+    [InlineData(true, "--resend", "maps/", "--dry-run")]
+    [InlineData(true, "--yes", "--resend", "maps/")]
+    [InlineData(false, "--resend", "--dry-run")]
+    [InlineData(false, "--resend", "maps/", "--dry-run", "--yes")]
+    [InlineData(false, "--resend", "maps/", "--dryrun")]
+    [InlineData(false, "--resend", "maps/", "--all")]
+    [InlineData(false, "--dry-run")]
+    [InlineData(false, "--verify", "--all", "--yes")]
     [InlineData(false, "--resend")]
     [InlineData(false, "--resend", "--verify")]
     [InlineData(false, "--resend", "maps/", "sound/")]
@@ -236,6 +244,20 @@ public class CommandLineTests
         }
         Assert.Contains($"Watch directory: {tree.Watch}", await output);
         Assert.False(Directory.Exists(Path.Combine(tree.Root, "elsewhere", "logs")));
+    }
+
+    [Fact]
+    public async Task ADryRunOfAResendWritesNothing()
+    {
+        using var tree = new TempTree();
+        tree.Write("maps/a.bsp", "x");
+
+        var run = await Run(Command(tree, "--resend", "maps/", "--dry-run"));
+
+        Assert.Equal(0, run.Exit);
+        Assert.Contains("maps/a.bsp", run.Output);
+        Assert.Contains("nothing queued", run.Output);
+        Assert.False(Directory.Exists(Path.Combine(tree.Root, "state")));
     }
 
     [Fact]

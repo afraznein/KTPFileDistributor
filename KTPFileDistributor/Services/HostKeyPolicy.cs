@@ -25,6 +25,12 @@ public static class HostKeyPolicy
             : HostKeyDecision.Mismatch;
     }
 
+    /// <summary>Why a target was refused. An unpinned one names the key to pin once it is checked.</summary>
+    public static string Refusal(string? pinned, string offered) =>
+        Normalize(pinned).Length == 0
+            ? $"not pinned, set hostKeySha256 (offered SHA256:{Normalize(offered)})"
+            : $"host key does not match its pin (offered SHA256:{Normalize(offered)})";
+
     public static string Normalize(string? fingerprint)
     {
         var value = (fingerprint ?? "").Trim();

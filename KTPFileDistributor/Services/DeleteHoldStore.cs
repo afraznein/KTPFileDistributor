@@ -11,6 +11,12 @@ public class DeleteHoldStore
         public string Path { get; set; } = string.Empty;
         public DateTime HeldAtUtc { get; set; }
         public DateTime DueUtc { get; set; }
+
+        /// <summary>
+        /// When Discord accepted this hold's warning. Null means nobody has been told, so the delete
+        /// must not be applied; <see cref="DueUtc"/> is then only the earliest it could have been due.
+        /// </summary>
+        public DateTime? AnnouncedAtUtc { get; set; }
     }
 
     private readonly string _file;
@@ -55,6 +61,37 @@ public class DeleteHoldStore
                 Save();
             }
             return existing;
+        }
+    }
+
+    /// <summary>Holds whose warning has not been accepted yet.</summary>
+    public IReadOnlyList<Hold> Unannounced()
+    {
+        lock (_lock)
+            return _holds.Values.Where(h => h.AnnouncedAtUtc == null).OrderBy(h => h.HeldAtUtc).ToList();
+    }
+
+    /// <summary>
+    /// Starts the clock of the holds a warning named: people get the whole hold after being told.
+    /// One already announced, cancelled, or placed again since keeps what it has.
+    /// </summary>
+    public void MarkAnnounced(IEnumerable<Hold> holds, DateTime nowUtc, TimeSpan hold)
+    {
+        lock (_lock)
+        {
+            var changed = false;
+            foreach (var h in holds)
+            {
+                if (!_holds.TryGetValue(h.Path, out var stored) || !Same(stored, h) || stored.AnnouncedAtUtc != null)
+                    continue;
+                _holds[h.Path] = new Hold
+                {
+                    Path = h.Path, HeldAtUtc = h.HeldAtUtc, DueUtc = nowUtc + hold, AnnouncedAtUtc = nowUtc
+                };
+                changed = true;
+            }
+            if (changed)
+                Save();
         }
     }
 

@@ -37,7 +37,9 @@ try
     {
         // The request must land in the state directory the running service reads.
         var resendSettings = AppSettings.LoadFromInstallDirectory(AppContext.BaseDirectory);
-        return ResendCommand.Run(resend, resendSettings, StateDirectory.Resolve(resendSettings), Console.Out, DateTime.UtcNow);
+        var resendServers = ServerConfigLoader.Load(Path.Combine(AppContext.BaseDirectory, "servers.json"));
+        return ResendCommand.Run(resend, resendSettings, resendServers, StateDirectory.Resolve(resendSettings), Console.Out,
+            DateTime.UtcNow, dryRun: args.Contains("--dry-run"), confirmed: args.Contains("--yes"));
     }
 
     var verify = VerifyCommand.Parse(args);

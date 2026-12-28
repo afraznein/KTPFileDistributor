@@ -4,6 +4,24 @@ All notable changes to KTP File Distributor will be documented in this file.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-28
+
+Never installed separately from 1.4.0: one install and one restart cover both.
+
+### Changed
+- **A held delete waits until its warning has reached Discord.** The hold used to run from when the delete was
+  seen, whether or not anybody could be told, so with the relay down a delete was applied everywhere in silence.
+  It now runs from when Discord accepted the warning. Until then the delete is not applied and the warning is
+  posted again every 30 s. With Discord off or not configured it waits for good, and the service logs that at
+  startup; `DeleteHoldMinutes: 0` still deletes at once. `delete-holds.json` gains `announcedAtUtc`. A hold written
+  by an older version is warned about again and gets a new full hold. An older binary ignores the field and
+  applies a hold at its `dueUtc`, so check that file before rolling back.
+- **`--resend` shows what it would send.** `--dry-run` lists every match and how many targets accept it, and writes
+  nothing. More than 5 files need `--yes`. The list is no longer cut at 50.
+- **A target without `hostKeySha256` is refused by default.** `RequireHostKeys` is now on unless `appsettings.json` turns
+  it off. The target is named at startup and in each batch's embed with the key it offered, and the other targets
+  are sent to as usual. The error says whether the pin is missing or wrong.
+
 ## [1.4.0] - 2026-12-27
 
 ### Fixed

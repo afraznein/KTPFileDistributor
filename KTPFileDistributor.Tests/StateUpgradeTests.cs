@@ -51,7 +51,7 @@ public class StateUpgradeTests
     }
 
     [Fact]
-    public async Task AnUpgradeKeepsAHeldDeleteAndAppliesItWhenDueOnly()
+    public async Task AnUpgradeKeepsAHeldDeleteAndAppliesItOnlyAfterANewWarningAndItsHold()
     {
         using var tree = new TempTree();
         var settings = Settings(tree);
@@ -69,6 +69,10 @@ public class StateUpgradeTests
         var worker = Harness.Worker(d, settings);
 
         Assert.Equal(due, d.Holds.Get("maps/gone.bsp")!.DueUtc);
+        // The old file cannot say whether anybody was warned.
+        Assert.Empty((await worker.ReleaseDueHoldsAsync(due, CancellationToken.None)).Released);
+
+        d.Holds.MarkAnnounced(d.Holds.All(), due.AddMinutes(-10), TimeSpan.FromMinutes(10));
         Assert.Empty((await worker.ReleaseDueHoldsAsync(due.AddSeconds(-1), CancellationToken.None)).Released);
         Assert.Equal(1, d.Holds.Count);
 

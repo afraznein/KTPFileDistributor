@@ -28,10 +28,10 @@ public sealed class DistributeOptions
     public Func<ServerConfig, FileChangeEvent, bool>? Include { get; init; }
 
     /// <summary>
-    /// Posts the warning for deletes this batch held or cancelled. Started before anything is sent:
-    /// a slow batch would otherwise use up the time people have to put the file back.
+    /// Posts the warning for deletes this batch held or cancelled, and says whether Discord accepted
+    /// it. Started before anything is sent, so a slow batch does not delay the warning.
     /// </summary>
-    public Func<DistributionResult, Task>? AnnounceHolds { get; init; }
+    public Func<DistributionResult, Task<bool>>? AnnounceHolds { get; init; }
 }
 
 /// <summary>
@@ -46,6 +46,7 @@ public class SftpDistributorService
     private readonly SemaphoreSlim _batchGate = new(1, 1);
     private readonly SftpClientFactory _clients;
     private readonly ConcurrentDictionary<string, (long Size, DateTime LastWriteUtc)> _baseline = new();
+    private readonly ConcurrentDictionary<string, byte> _announcing = new();
 
     public SftpDistributorService(
         ILogger<SftpDistributorService> logger,
@@ -113,6 +114,67 @@ public class SftpDistributorService
                 + "a chmod or chown of a file not yet sent will send it");
         }
         return _baseline.Count;
+    }
+
+    /// <summary>
+    /// Whether this held delete may be sent once due: only after its warning reached Discord, or when
+    /// holds are off, or when no target would be sent it.
+    /// </summary>
+    internal bool MayApply(DeleteHoldStore.Hold hold) =>
+        hold.AnnouncedAtUtc != null || _settings.DeleteHoldMinutes <= 0 || !AnyTargetReceives(hold.Path);
+
+    /// <summary>Holds waiting for a warning that no post under way covers. A file that is back needs none.</summary>
+    internal IReadOnlyList<DeleteHoldStore.Hold> AwaitingWarning() =>
+        Holds.Unannounced()
+            .Where(h => !MayApply(h) && !_announcing.ContainsKey(h.Path)
+                && !File.Exists(Path.Combine(_settings.WatchDirectory, h.Path)))
+            .ToList();
+
+    /// <summary>
+    /// Posts a warning and, only if Discord accepted it, starts the hold of each delete it named.
+    /// </summary>
+    internal async Task<bool> WarnAsync(IReadOnlyList<DeleteHoldStore.Hold> holds, Func<Task<bool>> post)
+    {
+        foreach (var h in holds)
+            _announcing.TryAdd(h.Path, 0);
+        try
+        {
+            var accepted = false;
+            try
+            {
+                accepted = await post();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Could not announce the held deletes");
+            }
+
+            var reaching = holds.Where(h => h.AnnouncedAtUtc == null && AnyTargetReceives(h.Path)).ToList();
+            if (reaching.Count == 0)
+                return accepted;
+            if (!accepted)
+            {
+                _logger.LogError("Held delete(s) NOT applied until their warning reaches Discord; it is posted again every 30 s: {Paths}",
+                    string.Join(", ", reaching.Select(h => h.Path)));
+                return false;
+            }
+
+            try
+            {
+                Holds.MarkAnnounced(reaching, DateTime.UtcNow, TimeSpan.FromMinutes(_settings.DeleteHoldMinutes));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Marked in memory only: a restart before it is due warns again and restarts the hold.
+                _logger.LogError(ex, "Could not save the delete holds after announcing them");
+            }
+            return true;
+        }
+        finally
+        {
+            foreach (var h in holds)
+                _announcing.TryRemove(h.Path, out _);
+        }
     }
 
     public bool AnyTargetReceives(string relativePath) => _servers.Any(s => s.Accepts(relativePath));
@@ -204,14 +266,8 @@ public class SftpDistributorService
     {
         if (options.AnnounceHolds == null || (result.HeldDeletes.Count == 0 && result.CancelledHolds.Count == 0))
             return;
-        try
-        {
-            await options.AnnounceHolds(result);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Could not announce the held deletes");
-        }
+        var held = result.HeldDeletes.Select(h => Holds.Get(h.Path)).OfType<DeleteHoldStore.Hold>().ToList();
+        await WarnAsync(held, () => options.AnnounceHolds(result));
     }
 
     private List<FileChangeEvent> ApplyDeleteHolds(
@@ -261,7 +317,7 @@ public class SftpDistributorService
                         file.RelativePath);
                 }
                 if (AnyTargetReceives(file.RelativePath))
-                    _logger.LogWarning("Delete of {File} held until {Due:u}; restore the file to cancel it",
+                    _logger.LogWarning("Delete of {File} held until {Due:u} or later, counted from its Discord warning; restore the file to cancel it",
                         file.RelativePath, held.DueUtc);
                 else
                 {
@@ -269,7 +325,8 @@ public class SftpDistributorService
                         file.RelativePath, held.DueUtc);
                     result.NoTargetHolds.Add(held.Path);
                 }
-                result.HeldDeletes.Add((held.Path, held.DueUtc));
+                // The clock of one nobody was warned about has not started, however long ago it was held.
+                result.HeldDeletes.Add((held.Path, held.AnnouncedAtUtc == null ? now + hold : held.DueUtc));
             }
             else
             {
@@ -557,9 +614,8 @@ public class SftpDistributorService
                 // A wrong host key does not get better on retry.
                 catch (Exception ex) when (rejectedHostKey != null)
                 {
-                    result.ErrorMessage = $"host key refused (offered SHA256:{rejectedHostKey})";
-                    _logger.LogError(ex, "Refused {Server}: host key SHA256:{Offered} does not match its pin, or it has none and RequireHostKeys is on",
-                        server.Name, rejectedHostKey);
+                    result.ErrorMessage = HostKeyPolicy.Refusal(server.HostKeySha256, rejectedHostKey);
+                    _logger.LogError(ex, "Skipped {Server}, nothing sent to it: {Reason}", server.Name, result.ErrorMessage);
                     break;
                 }
                 catch (Exception ex) when (attempt < _settings.UploadRetryCount)

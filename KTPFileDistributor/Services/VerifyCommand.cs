@@ -137,7 +137,7 @@ public static class VerifyCommand
             catch (Exception ex)
             {
                 notChecked++;
-                var why = rejected != null ? $"host key refused (offered SHA256:{rejected})" : ex.Message;
+                var why = rejected != null ? HostKeyPolicy.Refusal(server.HostKeySha256, rejected) : ex.Message;
                 output.WriteLine($"ERROR\t{server.Name}\tnot checked: {why}");
             }
         }

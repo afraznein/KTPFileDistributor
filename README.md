@@ -10,7 +10,7 @@ A .NET 8 Worker Service that monitors a directory for file changes and automatic
 - **SFTP Support**: Secure file transfer with SSH.NET (password or private key authentication)
 - **Discord Notifications**: Reports distribution results through the KTP Discord relay (a shared-secret `X-Relay-Auth` header, not a Discord webhook)
 - **Retry Logic**: Failed uploads retry within the batch, then from `retry-queue.json` until they land
-- **Held Deletes**: Every delete is held `DeleteHoldMinutes` (10 by default) with a Discord warning; restoring the file cancels it
+- **Held Deletes**: Every delete is held `DeleteHoldMinutes` (10 by default) after its Discord warning was accepted, and waits when it cannot be; restoring the file cancels it
 - **Structured Logging**: Serilog-based logging to console and rolling log files
 - **systemd Integration**: Native support for running as a Linux systemd service
 
@@ -84,7 +84,7 @@ so by `sshd`, which this sandbox does not cover.
     "WatcherBufferSize": 65536,
     "EnumerateNewDirectories": true,
     "SnapshotDirectory": "",
-    "RequireHostKeys": false,
+    "RequireHostKeys": true,
     "StateDirectory": "",
     "PushLedgerEnabled": true,
     "RetryIntervalMinutes": 5,
@@ -109,11 +109,11 @@ The settings after `ConnectionTimeoutSeconds` can be left out; the values shown 
 | `WatcherBufferSize` | Watcher event buffer in bytes (framework default 8 KB). On Linux the kernel's `fs.inotify.max_queued_events` is the other limit. Dropped events are never recovered, so a watcher error posts a Discord alert (at most one per 5 minutes) saying changes around that time may not have been sent. |
 | `EnumerateNewDirectories` | When a directory is created in or moved into the watch tree from outside, queue the matching files already in it. inotify reports only the directory, so with this off a moved-in directory distributes nothing. A directory **renamed inside** the tree is not enumerated (renaming to park it would otherwise push a duplicate tree everywhere) and nothing is deleted for it: its files stay on every host under the old path, and the new path is not sent. Copy files; don't move or rename directories. |
 | `SnapshotDirectory` | Where each batch's private copy of its files goes (empty = system temp, which is private under the unit's `PrivateTmp`). A setting inside the watch tree is refused and falls back to temp. |
-| `RequireHostKeys` | Refuse any target without `hostKeySha256`. Off by default; each unpinned target logs the fingerprint it was offered, once per process. |
+| `RequireHostKeys` | Send nothing to a target without `hostKeySha256`. On by default. Such a target is named at Error when the service starts and shows as FAILED in the embed of every batch it should have had, with the key it offered; the other targets are sent to as usual. What it missed waits in the retry queue until it is pinned and the service restarted. `false` accepts any key from an unpinned target and logs it once per process. |
 | `StateDirectory` | Where `push-ledger.jsonl`, `retry-queue.json`, `delete-holds.json`, `last-sent.json`, `target-addresses.json`, `distributor.lock` and pending `--resend` requests live. The service does not start when it cannot create or open the lock file here. Once that file exists, a directory that has become read-only does not stop it: each failed save is logged as an error. Empty = the install dir's `logs/`, which the unit already makes writable. A path inside the watch tree is refused (it would be distributed). |
 | `PushLedgerEnabled` | Append one JSON line per batch to `push-ledger.jsonl`: time, kind (`change`, `retry`, `hold-release`, `resend`), each path with its operation and the md5 of the exact bytes sent, held and cancelled deletes, `unchanged` paths (a change event that was not sent because the bytes had not changed), and each target's result with the paths that failed there. The embed shows the first 8 hex digits of each md5. |
 | `RetryIntervalMinutes` | Failed (target, path) pairs are kept in `retry-queue.json` and retried this often until they land. Discord hears about a pair once when it first fails (the batch's own red embed, or a "not landing" embed from the retry pass) and once more when it lands or is dropped; the passes in between are silent. That "already alerted" mark is kept in `retry-queue.json`, so a restart does not alert again. That embed says how often the pair failed and since when. Every pass writes a journal line; the ledger gets one too, unless the pass landed nothing and repeats the ledger's last line. A pair is dropped when a later change overtakes it (the local file now calls for the other operation), its target leaves `servers.json`, or the path is now filtered out for that target (`excludePatterns`, `includePatterns`, `WatchPatterns`). `0` turns retries off. |
-| `DeleteHoldMinutes` | Every delete, renames included, is held this long with a Discord warning naming the paths and when they apply. Putting the file back at the same path cancels it. Holds are on disk, so a restart neither loses nor hastens one, and a hold leaves the file only after its release batch has been recorded (a target that missed the delete is then in the retry queue). `0` applies deletes at once (the pre-hold behaviour). |
+| `DeleteHoldMinutes` | Every delete, renames included, is held this long after Discord accepted a warning naming the paths and when they apply (one channel accepting it is enough). Until one is accepted the delete is **not applied**: the warning is posted again every 30 s and the hold starts when it gets through, so with the relay down deletes wait for as long as the outage lasts. With Discord turned off or not configured they wait for good, and the service says so at Error when it starts. Putting the file back at the same path cancels it. Holds are on disk, so a restart neither loses nor hastens one, and a hold leaves the file only after its release batch has been recorded (a target that missed the delete is then in the retry queue). `0` applies deletes at once, without waiting for a warning (the pre-hold behaviour). |
 
 `WatchPatterns` is the global gate: a file whose extension isn't listed is dropped before
 it reaches the debouncer. An empty list — the compiled-in default — or the literal `"*.*"`
@@ -189,7 +189,7 @@ healthy startup. It writes nothing; copy `servers.example.json` to start one.
 | `privateKeyPassphrase` | No | Passphrase for encrypted private keys |
 | `remoteBasePath` | Yes | Base path on server where files are uploaded |
 | `enabled` | No | Whether to include this server (default: true) |
-| `hostKeySha256` | No | The target's SSH host key fingerprint as `ssh-keygen -lf` prints it (`SHA256:...`). A mismatch refuses the connection and is not retried. Left empty, any key is accepted and the offered fingerprint is logged at Warning, so the first fill is a copy from the journal. |
+| `hostKeySha256` | No | The target's SSH host key fingerprint as `ssh-keygen -lf` prints it (`SHA256:...`). A mismatch refuses the connection. Left empty, the target is refused too unless `RequireHostKeys` is off, and the refusal names the fingerprint it offered: check that against the host before pasting it here. |
 | `includePatterns` | No | Only paths matching one of these are sent to this server (default: empty, meaning everything) |
 | `excludePatterns` | No | Paths matching any of these are never uploaded to, **or deleted from**, this server. An exclude beats an include. (default: empty) |
 
@@ -349,7 +349,7 @@ tail -f /opt/ktp-file-distributor/logs/distributor-*.log
 
 - **Watch directory creation**: If the watch directory doesn't exist, it's automatically created
 - **FileSystemWatcher recovery**: a buffer overflow rebuilds the watcher; any other watcher error (a subdirectory the service cannot read, for one) is logged and alerted, and the watcher keeps running, since a rebuild would only hit the same error. Both mean events may have been lost: `--verify` shows what is missing
-- **File deletion sync**: When files are deleted in the watch directory, they're also deleted on remote servers, after the `DeleteHoldMinutes` hold (10 minutes by default) and a Discord warning; restoring the file inside the hold cancels it. Delete failures are handled exactly like upload failures (since 1.1.4): the file is recorded, the rest of the batch still applies, the batch is retried, and on exhaustion the server is marked failed with the offending paths named. The Discord embed is the signal — before 1.1.4 it reported success for a server still holding the file, which is why this line used to say the opposite.
+- **File deletion sync**: When files are deleted in the watch directory, they're also deleted on remote servers, after a Discord warning and then the `DeleteHoldMinutes` hold (10 minutes by default); restoring the file inside the hold cancels it. Delete failures are handled exactly like upload failures (since 1.1.4): the file is recorded, the rest of the batch still applies, the batch is retried, and on exhaustion the server is marked failed with the offending paths named. The Discord embed is the signal — before 1.1.4 it reported success for a server still holding the file, which is why this line used to say the opposite.
 - **Rename handling**: Renaming a watched file uploads it under the new name and deletes the old remote copy. Renaming to a non-watched extension deletes the remote copy without re-uploading. Both are destructive remote side effects — a rename in the watch directory removes the old file from every server whose `includePatterns`/`excludePatterns` accept that path.
 - **Remote directory creation**: Remote directories are automatically created as needed during upload
 - **Startup/shutdown notifications**: Discord notifications are sent when the service starts and stops. A stop with changes still inside the debounce window names them, at Warning in the journal and in the shutdown embed: they were not sent, and nothing will send them until they change again or are sent with `--resend`.
@@ -388,11 +388,17 @@ Three hazards remain, and they are deliberate:
 
 ```bash
 sudo -u ftpuser /opt/ktp-file-distributor/KTPFileDistributor --resend maps/dod_caen2.txt
-sudo -u ftpuser /opt/ktp-file-distributor/KTPFileDistributor --resend maps/      # everything under maps/
+sudo -u ftpuser /opt/ktp-file-distributor/KTPFileDistributor --resend maps/ --dry-run   # list, send nothing
+sudo -u ftpuser /opt/ktp-file-distributor/KTPFileDistributor --resend maps/ --yes       # everything under maps/
 ```
 
+`--dry-run` lists every match with the number of targets that accept it, and writes nothing. Without it the same
+list is printed first, and more than 5 files are refused until the command is run again with `--yes`: the argument
+is a plain prefix, so `--resend dod` also matches `dodserver.cfg`. ⛔ Use `--dry-run` on 1.5.0 or later only: 1.4.0
+refuses it, but 1.3.1 and older ignore it and queue the resend.
+
 Sends every watched file whose path starts with the argument to every target that accepts it, whether
-or not the targets already hold those bytes. The command lists the matches and leaves a request file
+or not the targets already hold those bytes. The command leaves a request file
 in the state directory; the running service picks it up within about 30 s and sends it as a normal
 batch (kind `resend`), so the same `WatchPatterns`, per-target `includePatterns`/`excludePatterns`,
 batch gate, held-delete rules and host-key pins apply, and the result posts to Discord. It reads the

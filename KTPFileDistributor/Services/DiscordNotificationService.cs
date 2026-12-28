@@ -26,6 +26,8 @@ public class DiscordNotificationService
         _httpClient = httpClient;
     }
 
+    internal bool CanSend => _settings.Enabled && !string.IsNullOrEmpty(_settings.RelayUrl) && _settings.GetAllChannelIds().Any();
+
     /// <summary>
     /// Send a distribution result notification to Discord
     /// </summary>
@@ -315,21 +317,26 @@ public class DiscordNotificationService
         };
     }
 
-    public async Task NotifyDeleteHoldAsync(
+    /// <returns>
+    /// True when Discord accepted the message on at least one channel. False when it is off, not
+    /// configured or unreachable: nobody was told, so the caller must not apply the delete.
+    /// </returns>
+    public async Task<bool> NotifyDeleteHoldAsync(
         IReadOnlyList<(string Path, DateTime DueUtc)> held, IReadOnlyList<string> cancelled,
         CancellationToken cancellationToken = default, IReadOnlyList<string>? noTarget = null)
     {
         noTarget ??= Array.Empty<string>();
         if (!_settings.Enabled || (held.Count == 0 && cancelled.Count == 0 && noTarget.Count == 0))
-            return;
+            return false;
 
         try
         {
-            await SendMessageAsync(null, new[] { BuildDeleteHoldEmbed(held, cancelled, noTarget) }, cancellationToken);
+            return await SendMessageAsync(null, new[] { BuildDeleteHoldEmbed(held, cancelled, noTarget) }, cancellationToken);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to send delete-hold notification");
+            return false;
         }
     }
 
@@ -412,20 +419,23 @@ public class DiscordNotificationService
         }
     }
 
-    private async Task SendMessageAsync(string? content, object[]? embeds, CancellationToken cancellationToken)
+    // The relay passes Discord's own status through, so a success here is Discord's.
+    private async Task<bool> SendMessageAsync(string? content, object[]? embeds, CancellationToken cancellationToken)
     {
         if (string.IsNullOrEmpty(_settings.RelayUrl))
         {
             _logger.LogWarning("Discord relay URL not configured");
-            return;
+            return false;
         }
 
         var channelIds = _settings.GetAllChannelIds().ToList();
         if (channelIds.Count == 0)
         {
             _logger.LogWarning("No Discord channel IDs configured");
-            return;
+            return false;
         }
+
+        var accepted = false;
 
         // Send to all configured channels
         foreach (var channelId in channelIds)
@@ -443,9 +453,13 @@ public class DiscordNotificationService
                 request.Headers.Add("X-Relay-Auth", _settings.AuthSecret);
                 request.Content = JsonContent.Create(payload);
 
-                var response = await _httpClient.SendAsync(request, cancellationToken);
+                using var response = await _httpClient.SendAsync(request, cancellationToken);
 
-                if (!response.IsSuccessStatusCode)
+                if (response.IsSuccessStatusCode)
+                {
+                    accepted = true;
+                }
+                else
                 {
                     var body = await response.Content.ReadAsStringAsync(cancellationToken);
                     _logger.LogWarning("Discord relay returned {StatusCode} for channel {ChannelId}: {Body}",
@@ -457,6 +471,7 @@ public class DiscordNotificationService
                 _logger.LogError(ex, "Failed to send to Discord channel {ChannelId}", channelId);
             }
         }
+        return accepted;
     }
 
     private static string FormatBytes(long bytes)

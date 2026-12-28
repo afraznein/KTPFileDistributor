@@ -182,6 +182,27 @@ public class HostKeyPolicyTests
         Assert.Equal(HostKeyDecision.Unpinned, HostKeyPolicy.Decide(null, Key, requirePinned: false));
         Assert.Equal(HostKeyDecision.UnpinnedRefused, HostKeyPolicy.Decide("", Key, requirePinned: true));
     }
+
+    [Fact]
+    public void AnUnpinnedTargetIsRefusedUnlessTheSettingIsTurnedOff()
+    {
+        AppSettings Load(string json)
+        {
+            using var tree = new TempTree();
+            File.WriteAllText(Path.Combine(tree.Root, "appsettings.json"), json);
+            return AppSettings.LoadFromInstallDirectory(tree.Root);
+        }
+
+        Assert.True(Load("{\"AppSettings\":{\"WatchDirectory\":\"/w\"}}").RequireHostKeys);
+        Assert.False(Load("{\"AppSettings\":{\"RequireHostKeys\":false}}").RequireHostKeys);
+    }
+
+    [Fact]
+    public void ARefusalSaysWhetherThePinIsMissingOrWrong()
+    {
+        Assert.StartsWith("not pinned, set hostKeySha256 (offered SHA256:", HostKeyPolicy.Refusal(null, Key));
+        Assert.StartsWith("host key does not match its pin", HostKeyPolicy.Refusal("SHA256:other", Key));
+    }
 }
 
 public class ChangeDebouncerStopTests
