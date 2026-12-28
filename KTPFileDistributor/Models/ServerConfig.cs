@@ -44,8 +44,8 @@ public class ServerConfig
 
     /// <summary>
     /// Expected SHA256 host key fingerprint, as `ssh-keygen -lf` prints it (the `SHA256:`
-    /// prefix and trailing `=` are optional). A mismatch refuses the connection. Empty accepts
-    /// any key and logs the offered fingerprint, unless AppSettings.RequireHostKeys is on.
+    /// prefix and trailing `=` are optional). A mismatch refuses the connection, and so
+    /// does an empty value unless AppSettings.RequireHostKeys is off.
     /// </summary>
     public string? HostKeySha256 { get; set; }
 

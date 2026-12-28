@@ -184,9 +184,9 @@ sudo journalctl -u ktp-file-distributor -f
 ## How It Works
 1. Place files in watch directory (e.g., `/home/dod/distribute/maps/dod_example.bsp`)
 2. Service detects changes, waits 5 seconds for debounce
-3. Uploads to every enabled server whose `includePatterns`/`excludePatterns` accept the path, in parallel; deletes (renames included) are held `DeleteHoldMinutes` (10 by default) with a Discord warning first
+3. Uploads to every enabled server whose `includePatterns`/`excludePatterns` accept the path, in parallel; deletes (renames included) are held `DeleteHoldMinutes` (10 by default) from when Discord accepted their warning, and wait while it cannot be posted
 4. Sends Discord notification with results; failed (target, path) pairs go to `retry-queue.json` and are retried every 5 minutes, with one red embed when a pair first fails and one when it lands or is dropped
-5. A change event whose bytes a target already holds (`chmod`, `chown`, `touch`) is not sent to it; `--resend <path|prefix>` sends regardless. Removal, rename (a held delete) and event-only shipping remain: README § What editing the watch tree does
+5. A change event whose bytes a target already holds (`chmod`, `chown`, `touch`) is not sent to it; `--resend <path|prefix>` sends regardless (`--dry-run` previews; more than 5 files need `--yes`). Removal, rename (a held delete) and event-only shipping remain: README § What editing the watch tree does
 
 ## SSH Access
 

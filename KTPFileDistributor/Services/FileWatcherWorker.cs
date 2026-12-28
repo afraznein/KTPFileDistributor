@@ -61,7 +61,13 @@ public class FileWatcherWorker : BackgroundService
 
             WarnOnUnsupportedPatterns(server.Name, "includePatterns", server.IncludePatterns);
             WarnOnUnsupportedPatterns(server.Name, "excludePatterns", server.ExcludePatterns);
+            if (_settings.RequireHostKeys && HostKeyPolicy.Normalize(server.HostKeySha256).Length == 0)
+                _logger.LogError("{Server} has no hostKeySha256, so NOTHING will be sent to it; the others are not affected",
+                    server.Name);
         }
+        if (_settings.DeleteHoldMinutes > 0 && !_discord.CanSend)
+            _logger.LogError("Discord notifications are off or not configured, so held deletes will never be applied: "
+                + "nobody can be warned. Configure Discord, or set DeleteHoldMinutes to 0 to delete without a warning");
 
         // Validate watch directory
         if (!Directory.Exists(_settings.WatchDirectory))

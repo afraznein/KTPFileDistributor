@@ -85,10 +85,10 @@ public class AppSettings
     public string SnapshotDirectory { get; set; } = string.Empty;
 
     /// <summary>
-    /// Refuse to connect to a target that has no HostKeySha256 configured. Off by default so a
-    /// servers.json without fingerprints keeps working; each unpinned target logs the key it saw.
+    /// Send nothing to a target that has no HostKeySha256 configured. The refusal names the key it
+    /// offered, and the other targets are not affected. Off accepts any key from an unpinned target.
     /// </summary>
-    public bool RequireHostKeys { get; set; }
+    public bool RequireHostKeys { get; set; } = true;
 
     /// <summary>
     /// Where the push ledger, retry queue and held deletes are kept. Empty means the install
@@ -108,8 +108,9 @@ public class AppSettings
     public int RetryIntervalMinutes { get; set; } = 5;
 
     /// <summary>
-    /// How long a delete (renames included) is held, with a Discord warning, before it is
-    /// applied. The delete is cancelled if the file comes back. 0 applies deletes at once.
+    /// How long a delete (renames included) is held after Discord accepted its warning, before it
+    /// is applied. Without that it waits. The delete is cancelled if the file comes back.
+    /// 0 applies deletes at once, without a warning.
     /// </summary>
     public int DeleteHoldMinutes { get; set; } = 10;
 }

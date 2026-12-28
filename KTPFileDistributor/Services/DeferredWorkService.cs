@@ -40,9 +40,7 @@ public class DeferredWorkService : BackgroundService
         if (holds.Count > 0)
         {
             _logger.LogWarning("{Count} held delete(s) carried over from before the restart", holds.Count);
-            await _discord.NotifyDeleteHoldAsync(holds.Select(h => (h.Path, h.DueUtc)).ToList(),
-                Array.Empty<string>(), stoppingToken,
-                holds.Where(h => !_distributor.AnyTargetReceives(h.Path)).Select(h => h.Path).ToList());
+            await WarnAsync(holds, stoppingToken);
         }
         if (_distributor.Retries.Count > 0)
             _logger.LogWarning("{Count} failed (target, path) pair(s) waiting to be retried", _distributor.Retries.Count);
@@ -57,6 +55,7 @@ public class DeferredWorkService : BackgroundService
                 try
                 {
                     await ReleaseDueHoldsAsync(DateTime.UtcNow, stoppingToken);
+                    await WarnAgainAsync(stoppingToken);
                     await ProcessResendRequestsAsync(stoppingToken);
                     if (_settings.RetryIntervalMinutes > 0 && DateTime.UtcNow >= _nextRetryUtc)
                     {
@@ -81,13 +80,34 @@ public class DeferredWorkService : BackgroundService
 
     private TimeSpan RetryInterval => TimeSpan.FromMinutes(Math.Max(1, _settings.RetryIntervalMinutes));
 
+    // An unannounced hold's own due time has not started, so the message shows when it would be due.
+    private Task<bool> WarnAsync(IReadOnlyList<DeleteHoldStore.Hold> holds, CancellationToken cancellationToken)
+    {
+        var due = DateTime.UtcNow.AddMinutes(_settings.DeleteHoldMinutes);
+        return _distributor.WarnAsync(holds, () => _discord.NotifyDeleteHoldAsync(
+            holds.Select(h => (h.Path, h.AnnouncedAtUtc == null ? due : h.DueUtc)).ToList(),
+            Array.Empty<string>(), cancellationToken,
+            holds.Where(h => !_distributor.AnyTargetReceives(h.Path)).Select(h => h.Path).ToList()));
+    }
+
+    /// <summary>Posts the warning again for each held delete Discord has not accepted one for.</summary>
+    internal async Task WarnAgainAsync(CancellationToken cancellationToken)
+    {
+        var waiting = _distributor.AwaitingWarning();
+        if (waiting.Count > 0)
+            await WarnAsync(waiting, cancellationToken);
+    }
+
     internal sealed record HoldRelease(List<string> Released, List<string> CameBack, List<string> NoTarget);
 
     internal async Task<HoldRelease> ReleaseDueHoldsAsync(DateTime nowUtc, CancellationToken cancellationToken)
     {
         // Left in the store until the batch has recorded its outcome: a restart or failure before
         // then repeats the release, and a target that missed the delete is in the retry queue.
-        var due = _distributor.Holds.Due(nowUtc);
+        // One nobody was warned about stays held, unless its file is back and it only needs cancelling.
+        var due = _distributor.Holds.Due(nowUtc)
+            .Where(h => _distributor.MayApply(h) || File.Exists(Path.Combine(_settings.WatchDirectory, h.Path)))
+            .ToList();
         if (due.Count == 0)
             return new HoldRelease(new(), new(), new());
 
@@ -108,9 +128,10 @@ public class DeferredWorkService : BackgroundService
             HoldDeletes = false,
             Include = (_, f) => f.Operation == FileOperation.Delete
                 && byPath.TryGetValue(f.RelativePath, out var h) && _distributor.Holds.IsCurrent(h)
+                && _distributor.MayApply(h)
         });
 
-        var current = due.Where(_distributor.Holds.IsCurrent).ToList();
+        var current = due.Where(h => _distributor.Holds.IsCurrent(h) && _distributor.MayApply(h)).ToList();
         IReadOnlyList<DeleteHoldStore.Hold> released;
         try
         {

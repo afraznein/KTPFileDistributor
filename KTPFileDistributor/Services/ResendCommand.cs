@@ -1,5 +1,6 @@
 using System.Text.Json;
 using KTPFileDistributor.Config;
+using KTPFileDistributor.Models;
 
 namespace KTPFileDistributor.Services;
 
@@ -18,6 +19,9 @@ public static class ResendCommand
 
     internal const string FilePrefix = "resend-request-";
 
+    /// <summary>A resend of more files than this needs --yes: a short prefix can match half the tree.</summary>
+    internal const int ConfirmAbove = 5;
+
     /// <returns>Null without `--resend`; an empty string when the flag has no value.</returns>
     public static string? Parse(string[] args)
     {
@@ -29,8 +33,13 @@ public static class ResendCommand
 
     public static string Normalize(string prefix) => prefix.Replace('\\', '/').Trim().TrimStart('/');
 
-    /// <returns>0 queued, 1 refused or nothing matched.</returns>
-    public static int Run(string prefix, AppSettings settings, string stateDirectory, TextWriter output, DateTime nowUtc)
+    /// <summary>
+    /// Lists what would be sent and to how many targets, then queues it. A dry run, and a large
+    /// resend without <paramref name="confirmed"/>, write nothing.
+    /// </summary>
+    /// <returns>0 queued or previewed, 1 refused or nothing matched.</returns>
+    public static int Run(string prefix, AppSettings settings, IReadOnlyList<ServerConfig> servers, string stateDirectory,
+        TextWriter output, DateTime nowUtc, bool dryRun = false, bool confirmed = false)
     {
         prefix = Normalize(prefix);
         if (prefix.Length == 0)
@@ -52,12 +61,27 @@ public static class ResendCommand
             return 1;
         }
 
+        var targets = servers.Where(s => s.Enabled).ToList();
+        output.WriteLine($"{files.Count} file(s) start with '{prefix}' (targets that accept each):");
+        foreach (var f in files)
+            output.WriteLine($"  {f} ({targets.Count(s => s.Accepts(f))} of {targets.Count})");
+        output.WriteLine($"A resend overwrites them on {targets.Count(s => files.Any(s.Accepts))} target(s), "
+            + "including any copy there that is newer.");
+
+        if (dryRun)
+        {
+            output.WriteLine("Dry run: nothing queued.");
+            return 0;
+        }
+        if (files.Count > ConfirmAbove && !confirmed)
+        {
+            output.WriteLine($"Refused: more than {ConfirmAbove} files. Nothing queued. "
+                + "Check the list, then run it again with --yes.");
+            return 1;
+        }
+
         var file = Write(stateDirectory, prefix, nowUtc);
-        output.WriteLine($"Queued a resend of {files.Count} file(s) starting with '{prefix}':");
-        foreach (var f in files.Take(50))
-            output.WriteLine($"  {f}");
-        if (files.Count > 50)
-            output.WriteLine($"  ... (+{files.Count - 50} more)");
+        output.WriteLine($"Queued a resend of {files.Count} file(s).");
         output.WriteLine($"Request: {file}");
         output.WriteLine("The running service sends them within about 30 s, to every target that accepts each path.");
         return 0;

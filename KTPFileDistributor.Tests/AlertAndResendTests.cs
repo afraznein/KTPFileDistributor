@@ -36,6 +36,10 @@ internal static class Harness
             new DiscordNotificationService(NullLogger<DiscordNotificationService>.Instance,
                 Options.Create(new DiscordSettings { Enabled = false }), new HttpClient()));
 
+    /// <summary>A ten-minute hold whose warning Discord accepted at that time.</summary>
+    public static void AnnouncedHold(SftpDistributorService d, string path, DateTime atUtc) =>
+        d.Holds.MarkAnnounced(new[] { d.Holds.Add(path, atUtc, TimeSpan.FromMinutes(10)) }, atUtc, TimeSpan.FromMinutes(10));
+
     /// <summary>What a batch that landed these bytes on these targets looks like.</summary>
     public static DistributionResult Landed(string path, string md5, params string[] servers) => new()
     {
@@ -412,13 +416,53 @@ public class ResendTests
         var settings = Harness.Settings(tree);
         var output = new StringWriter();
 
-        Assert.Equal(1, ResendCommand.Run("", settings, settings.StateDirectory, output, DateTime.UtcNow));
-        Assert.Equal(1, ResendCommand.Run("/", settings, settings.StateDirectory, output, DateTime.UtcNow));
-        Assert.Equal(1, ResendCommand.Run("sound/", settings, settings.StateDirectory, output, DateTime.UtcNow));
+        var none = Array.Empty<ServerConfig>();
+        Assert.Equal(1, ResendCommand.Run("", settings, none, settings.StateDirectory, output, DateTime.UtcNow));
+        Assert.Equal(1, ResendCommand.Run("/", settings, none, settings.StateDirectory, output, DateTime.UtcNow));
+        Assert.Equal(1, ResendCommand.Run("sound/", settings, none, settings.StateDirectory, output, DateTime.UtcNow));
         Assert.Empty(ResendCommand.Pending(settings.StateDirectory));
 
-        Assert.Equal(0, ResendCommand.Run("maps/", settings, settings.StateDirectory, output, DateTime.UtcNow));
+        Assert.Equal(0, ResendCommand.Run("maps/", settings, none, settings.StateDirectory, output, DateTime.UtcNow));
         Assert.Single(ResendCommand.Pending(settings.StateDirectory));
+    }
+
+    [Fact]
+    public void ALargeResendIsListedInFullAndQueuedOnlyOnceConfirmed()
+    {
+        using var tree = new TempTree();
+        for (var i = 0; i < 60; i++)
+            tree.Write($"maps/m{i:00}.txt", "x");
+        var settings = Harness.Settings(tree);
+        var servers = new[] { Harness.Unreachable("game-1"), Harness.Unreachable("fastdl", "maps/m00.txt") };
+
+        var refused = new StringWriter();
+        Assert.Equal(1, ResendCommand.Run("maps/", settings, servers, settings.StateDirectory, refused, DateTime.UtcNow));
+        Assert.Contains("Nothing queued", refused.ToString());
+        Assert.False(Directory.Exists(settings.StateDirectory));
+
+        var preview = new StringWriter();
+        Assert.Equal(0, ResendCommand.Run("maps/", settings, servers, settings.StateDirectory, preview, DateTime.UtcNow, dryRun: true));
+        Assert.Contains("maps/m00.txt (1 of 2)", preview.ToString());
+        Assert.Contains("maps/m59.txt (2 of 2)", preview.ToString());
+        Assert.False(Directory.Exists(settings.StateDirectory));
+
+        Assert.Equal(0, ResendCommand.Run("maps/", settings, servers, settings.StateDirectory, new StringWriter(), DateTime.UtcNow, confirmed: true));
+        Assert.Single(ResendCommand.Pending(settings.StateDirectory));
+    }
+
+    [Theory]
+    [InlineData(5, 0)]
+    [InlineData(6, 1)]
+    public void ASmallResendNeedsNoConfirmation(int files, int exit)
+    {
+        using var tree = new TempTree();
+        for (var i = 0; i < files; i++)
+            tree.Write($"maps/m{i}.txt", "x");
+        var settings = Harness.Settings(tree);
+
+        Assert.Equal(exit, ResendCommand.Run("maps/", settings, new[] { Harness.Unreachable("game-1") },
+            settings.StateDirectory, new StringWriter(), DateTime.UtcNow));
+        Assert.Equal(1 - exit, ResendCommand.Pending(settings.StateDirectory).Count);
     }
 
     [Fact]

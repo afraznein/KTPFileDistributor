@@ -107,7 +107,7 @@ public class DeleteHoldTests
     {
         using var tree = new TempTree();
         var d = Distributor(tree, 10, Unreachable);
-        d.Holds.Add("old.cfg", DateTime.UtcNow.AddMinutes(-11), TimeSpan.FromMinutes(10));
+        Harness.AnnouncedHold(d, "old.cfg", DateTime.UtcNow.AddMinutes(-11));
         using var stopping = new CancellationTokenSource();
         stopping.Cancel();
 
@@ -196,7 +196,7 @@ public class DeleteHoldTests
     {
         using var tree = new TempTree();
         var d = Distributor(tree, 10, Unreachable);
-        d.Holds.Add("old.cfg", DateTime.UtcNow.AddMinutes(-11), TimeSpan.FromMinutes(10));
+        Harness.AnnouncedHold(d, "old.cfg", DateTime.UtcNow.AddMinutes(-11));
 
         await Worker(d, tree).ReleaseDueHoldsAsync(DateTime.UtcNow, CancellationToken.None);
 
